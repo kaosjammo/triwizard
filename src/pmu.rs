@@ -79,7 +79,7 @@ impl Probe {
             .events
             .iter()
             .map(String::as_str)
-            .partition(|e| matches!(*e, "instructions" | "cpu-cycles" | "task-clock"));
+            .partition(|e| matches!(event(e), Some("instructions" | "cpu-cycles" | "task-clock")));
         if rest.is_empty() {
             return if base.is_empty() {
                 vec![]

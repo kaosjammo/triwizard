@@ -667,10 +667,14 @@ trap - EXIT"
                 Err(err) => error(&format!("stat {batch}"), err),
             }
         }
-        for event in ["cpu-cycles", "task-clock"] {
-            if !probe.events.iter().any(|v| v == event) {
+        for wanted in ["cpu-cycles", "task-clock"] {
+            let Some(event) = probe
+                .events
+                .iter()
+                .find(|v| v.trim_end_matches(":u") == wanted)
+            else {
                 continue;
-            }
+            };
             eprintln!("{e} · simpleperf record · {event}");
             match self
                 .cooldown(r)

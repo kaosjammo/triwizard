@@ -63,7 +63,12 @@ probe_perf() {
     simpleperf --version 2>&1 || :
     for event in "$@"; do
         echo "TW-EVENT $event"
-        if simpleperf stat -e "$event" /system/bin/true 2>&1; then echo TW-OK; fi
+        if simpleperf stat -e "$event" /system/bin/true 2>&1; then
+            echo TW-OK
+        else
+            echo "TW-EVENT $event:u"
+            if simpleperf stat -e "$event:u" /system/bin/true 2>&1; then echo TW-OK; fi
+        fi
     done
 }
 capture_tree() {
