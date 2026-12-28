@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -70,6 +71,21 @@ int openat(int dir, const char *p, int flags, ...) {
         va_start(ap, flags);
         mode = va_arg(ap, mode_t);
         va_end(ap);
+    }
+    // In a dedicated snapshot launch, hold the exit-save writer briefly so
+    // even a 20-tick game can be sampled before Wine tears down its mappings.
+    if ((flags & O_CREAT) && strcasestr(p, "exit.sav") && getenv("TW_SNAPSHOT")) {
+        int saved = errno;
+        const char *tmp = getenv("TMPDIR");
+        if (tmp && starts(tmp, ROOT "/runs/") &&
+            snprintf(buf, sizeof buf, "%s/tw-freeze", tmp) < PATH_MAX) {
+            int fd = NEXT(openat)(AT_FDCWD, buf, O_CREAT | O_EXCL | O_WRONLY, 0600);
+            if (fd >= 0) {
+                close(fd);
+                for (int i = 0; i < 500 && !access(buf, F_OK); i++) usleep(10000);
+            }
+        }
+        errno = saved;
     }
     return NEXT(openat)(dir, translate(p, buf), flags, mode);
 }
@@ -173,7 +189,7 @@ int connect(int fd, const struct sockaddr *sa, socklen_t len) {
 
 // Only handle readable, private PE sections from this deployment. Wine
 // owns the mapping while loading an image. Preserve complete pages.
-static bool private_pe(uintptr_t start, size_t size) {
+static bool private_pe(uintptr_t start, size_t size, char name[80]) {
     FILE *maps = fopen("/proc/self/maps", "re");
     if (!maps)
         return false;
@@ -188,8 +204,13 @@ static bool private_pe(uintptr_t start, size_t size) {
             (starts(path, SYS "/usr/lib/wine/") || starts(path, ROOT "/runs/")) &&
             (strcasestr(path, ".dll\n") || strcasestr(path, ".exe\n") ||
              strcasestr(path, ".drv\n") || strcasestr(path, ".sys\n") ||
-             strcasestr(path, ".acm\n") || strcasestr(path, ".ax\n")))
+             strcasestr(path, ".acm\n") || strcasestr(path, ".ax\n"))) {
             ok = true;
+            if (getenv("TW_SNAPSHOT") || getenv("TW_RECORD")) {
+                snprintf(name, 80, "tw-pe:%.72s", strrchr(path, '/') + 1);
+                name[strcspn(name, "\n")] = 0;
+            }
+        }
         break;
     }
     fclose(maps);
@@ -207,7 +228,8 @@ int mprotect(void *base, size_t size, int prot) {
         return -1;
     }
     size = (size + page - 1) & ~(page - 1);
-    if (!private_pe((uintptr_t)base, size)) {
+    char name[80] = {0};
+    if (!private_pe((uintptr_t)base, size, name)) {
         errno = EACCES;
         return -1;
     }
@@ -219,6 +241,10 @@ int mprotect(void *base, size_t size, int prot) {
     if (mmap(base, size, PROT_READ | PROT_WRITE, flags | MAP_FIXED, -1, 0) != MAP_FAILED) {
         memcpy(base, copy, size);
         __builtin___clear_cache((char *)base, (char *)base + size);
+        if (*name) {
+            // PR_SET_VMA / PR_SET_VMA_ANON_NAME, optional on older kernels.
+            prctl(0x53564d41, 0, base, size, name);
+        }
         rc = protect(base, size, prot);
     }
     int error = errno;

@@ -67,7 +67,35 @@ fn field(rows: &[&[u8]], name: &[u8]) -> Result<u64> {
         }
     }
 }
-pub fn parse(mut s: &[u8]) -> Result<State> {
+pub fn parse(s: &[u8]) -> Result<State> {
+    decode(s, None)
+}
+
+// Locate the string payload by walking the v368 DATE schema. Neither the
+// string length nor any matching byte sequences elsewhere may be masked.
+fn id_offset(bytes: &[u8], rows: &[&[u8]]) -> Result<usize> {
+    ensure!(rows.len() == 2, "expected one DATE record");
+    let (mut header, mut data) = (rows[0], rows[1]);
+    loop {
+        let ty = num(&mut header, 1)?;
+        let n = gamma(&mut header)?;
+        let key = take(&mut header, n)?;
+        if ty == 26 {
+            let len = gamma(&mut data)?;
+            let payload = take(&mut data, len)?;
+            if key == b"id" {
+                ensure!(len == 32, "invalid DATE.id length");
+                return Ok(payload.as_ptr() as usize - bytes.as_ptr() as usize);
+            }
+        } else {
+            ensure!((1..=8).contains(&ty), "missing DATE.id");
+            take(&mut data, 1 << ((ty - 1) / 2))?;
+        }
+    }
+}
+
+fn decode(bytes: &[u8], id: Option<&mut usize>) -> Result<State> {
+    let mut s = bytes;
     ensure!(
         take(&mut s, 8)? == b"OTTN\x01\x70\0\0",
         "expected uncompressed v368"
@@ -103,6 +131,9 @@ pub fn parse(mut s: &[u8]) -> Result<State> {
     ensure!(s.is_empty(), "trailing data");
     let table = |k: &[u8]| tables.get(k).context("missing table");
     let date = table(b"DATE")?;
+    if let Some(offset) = id {
+        *offset = id_offset(bytes, date)?;
+    }
     let city = &table(b"CITY")?[1..];
     let indy = &table(b"INDY")?[1..];
     let count = |rows: &[&[u8]]| rows.iter().filter(|r| !r.is_empty()).count();
@@ -229,9 +260,117 @@ pub fn check_busy(s: &crate::Sample, t: u64) -> Result<()> {
     Ok(())
 }
 
+// The replay starts from the pinned fixture and retains its game ID.
+// Restore just those bytes to keep the independent SHA-256 oracle usable.
+fn canonical(mut bytes: Vec<u8>) -> Result<(State, Vec<u8>)> {
+    let mut offset = 0;
+    let state = decode(&bytes, Some(&mut offset))?;
+    bytes[offset..offset + 32].copy_from_slice(b"642F2FF04E842D2706A9C463ECF3A0DE");
+    Ok((state, bytes))
+}
+
+#[derive(Default)]
+pub struct NativeOracle(BTreeMap<u64, (State, Vec<u8>)>);
+impl NativeOracle {
+    pub fn verify(
+        &mut self,
+        sample: &mut crate::Sample,
+        ticks: u64,
+        raw: Vec<u8>,
+        native_probe: bool,
+    ) -> Result<()> {
+        let (state, bytes) = canonical(raw)?;
+        sample.canonical_sha256 = Some(crate::digest(&bytes));
+        sample.save = Some(state.clone());
+        if native_probe {
+            check_long(sample, ticks)?;
+            self.0.insert(ticks, (state, bytes));
+        } else {
+            let (expected, reference) = self
+                .0
+                .get(&ticks)
+                .context("missing verified Native ARM64 exit save")?;
+            ensure!(
+                &state == expected && &bytes == reference,
+                "Native ARM64 save mismatch at {ticks} ticks"
+            );
+        }
+        Ok(())
+    }
+}
+
+pub fn check_long(sample: &crate::Sample, t: u64) -> Result<()> {
+    let s = sample.save.as_ref().context("missing state")?;
+    let n = s.network.as_ref().context("missing VEHS")?;
+    ensure!(
+        t <= i32::MAX as u64
+            && s.ticks == 10280 + t
+            && s.calendar_day == 715996 + (46 + t) / 74
+            && s.day_fraction == (46 + t) % 74
+            && s.seed == 12345
+            && s.towns > 0
+            && s.industries > 0
+            && n.road > 0
+            && n.aircraft > 0
+            && n.stations > 0
+            && n.vehicle_rows > 0,
+        "inactive network or wrong calendar/tick at {t}"
+    );
+    ensure!(
+        sample.canonical_sha256.as_deref() == Some(&reference(t)?),
+        "full save differs outside DATE.id at {t} ticks"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn arbitrary_tick_oracle_masks_only_the_id() {
+        let fixture = include_bytes!("../fixtures/openttd/busy-network.sav");
+        for ticks in [50000u64, 100000, 123457] {
+            let mut bytes = fixture.to_vec();
+            let mut id = 0;
+            decode(&bytes, Some(&mut id)).unwrap();
+            // The pinned v368 DATE record starts 44 bytes before the ID.
+            let start = id - 44;
+            bytes[start..start + 4]
+                .copy_from_slice(&((715996 + (46 + ticks) / 74) as u32).to_be_bytes());
+            bytes[start + 4..start + 6]
+                .copy_from_slice(&(((46 + ticks) % 74) as u16).to_be_bytes());
+            bytes[start + 6..start + 14].copy_from_slice(&(10280 + ticks).to_be_bytes());
+            let (state, reference) = canonical(bytes.clone()).unwrap();
+            assert_eq!(state.ticks, 10280 + ticks);
+            let mut oracle = NativeOracle(BTreeMap::from([(ticks, (state, reference))]));
+            let mut sample = crate::Sample::default();
+            bytes[id..id + 32].fill(b'F');
+            oracle
+                .verify(&mut sample, ticks, bytes.clone(), false)
+                .unwrap();
+            assert!(
+                oracle
+                    .verify(&mut sample, ticks + 1, bytes.clone(), false)
+                    .is_err()
+            );
+            for i in [start, start + 5, start + 13, id - 1, id + 32] {
+                let mut bad = bytes.clone();
+                bad[i] ^= 1;
+                assert!(oracle.verify(&mut sample, ticks, bad, false).is_err());
+            }
+            oracle
+                .0
+                .get_mut(&ticks)
+                .unwrap()
+                .0
+                .network
+                .as_mut()
+                .unwrap()
+                .vehicles_sha256
+                .clear();
+            assert!(oracle.verify(&mut sample, ticks, bytes, false).is_err());
+        }
+    }
     #[test]
     fn live_network_excludes_effects_and_aircraft_parts() {
         let bytes = include_bytes!("../fixtures/openttd/busy-network.sav");

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -56,10 +57,19 @@ int main(int argc, char **argv) {
         }
         if (pid == child) {
             elapsed = now()-start;
+            // Mark main exit immediately. The sampler must never substitute a
+            // snapshot of detached helpers while the supervisor drains them.
+            fprintf(receipt, "%.9f ", elapsed);
+            fflush(receipt);
             code = WIFEXITED(status) ? WEXITSTATUS(status) : 128+WTERMSIG(status);
         }
     }
-    fprintf(receipt,"%.9f %d\n",elapsed,expired ? 124 : code);
+    struct rusage usage;
+    if (getrusage(RUSAGE_CHILDREN, &usage)) return 125;
+    if (!elapsed) fprintf(receipt, "0 ");
+    fprintf(receipt,"%d %ld.%06ld %ld.%06ld\n", expired ? 124 : code,
+            usage.ru_utime.tv_sec, usage.ru_utime.tv_usec,
+            usage.ru_stime.tv_sec, usage.ru_stime.tv_usec);
     fclose(receipt);
     return 0;
 }

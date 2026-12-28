@@ -1,8 +1,10 @@
 mod android;
 mod experiment;
+mod pmu;
 mod report;
 mod runner;
 mod save;
+mod smaps;
 mod stats;
 mod telemetry;
 
@@ -36,6 +38,12 @@ enum Engine {
     Box64ec,
 }
 impl Run {
+    fn long_baseline(&self) -> bool {
+        self.suite
+            .iter()
+            .any(|s| matches!(s.as_str(), "long-baseline" | "forensics"))
+    }
+
     fn engine_names(&self) -> Vec<String> {
         use clap::ValueEnum;
         self.engines
@@ -179,7 +187,10 @@ struct Run {
     cooldown_timeout_s: u64,
     #[arg(long,default_value_t=15,value_parser=clap::value_parser!(u32).range(1..))]
     sustained_mins: u32,
-    #[arg(long,value_parser=clap::value_parser!(u64).range(21..=2147483647))]
+    /// Minimum paired seconds before accepting the first long-baseline round.
+    #[arg(long, default_value_t = 1.5)]
+    min_delta_s: f64,
+    #[arg(long,default_value_if("suite","long-baseline","50000"),default_value_if("suite","forensics","50000"),value_parser=clap::value_parser!(u64).range(21..=2147483647))]
     ticks: Option<u64>,
     #[arg(
         long,
@@ -188,9 +199,9 @@ struct Run {
         value_enum
     )]
     engines: Vec<Engine>,
-    #[arg(long,value_delimiter=',',default_value="full",value_parser=["micro","openttd","full","cpu","cpu-suite","startup","gameplay","sustained","bottleneck","openttd-startup","openttd-gameplay","openttd-sustained"])]
+    #[arg(long,value_delimiter=',',default_value="full",value_parser=["long-baseline","forensics","micro","openttd","full","cpu","cpu-suite","startup","gameplay","sustained","bottleneck","openttd-startup","openttd-gameplay","openttd-sustained"])]
     suite: Vec<String>,
-    #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u32).range(1..))]
+    #[arg(long,default_value_t=3,default_value_if("suite","long-baseline","5"),default_value_if("suite","forensics","5"),value_parser=clap::value_parser!(u32).range(1..))]
     iterations: u32,
     #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
     micro_iterations: Option<u32>,
@@ -240,6 +251,8 @@ struct Sample {
     checksum: Option<String>,
     save: Option<save::State>,
     save_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    canonical_sha256: Option<String>,
     failure: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -373,6 +386,18 @@ fn main() -> Result<()> {
         return runner::supervise();
     }
     let cli = Cli::parse();
+    if let Action::Run(r) = &cli.command
+        && r.long_baseline()
+    {
+        ensure!(
+            r.device.is_some() && r.suite.len() == 1 && !r.cold_and_warm,
+            "long-baseline and forensics each require a standalone warm Android run"
+        );
+        ensure!(
+            r.min_delta_s.is_finite() && r.min_delta_s > 0.,
+            "invalid --min-delta-s"
+        );
+    }
     match cli.command {
         Action::Devices { all, json } => android::devices(all, json),
         Action::Clean { device } => android::clean(&device),

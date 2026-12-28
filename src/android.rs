@@ -477,6 +477,7 @@ struct Android {
     build: Build,
     manifest: Manifest,
     modes: RefCell<BTreeMap<String, String>>,
+    oracle: Option<RefCell<save::NativeOracle>>,
 }
 impl Android {
     fn open(device: Device) -> Result<Self> {
@@ -515,6 +516,7 @@ trap - EXIT"
             build,
             manifest,
             modes: RefCell::new(BTreeMap::new()),
+            oracle: None,
         })
     }
     fn attempt(
@@ -525,20 +527,29 @@ trap - EXIT"
         w: &str,
         s: &mut Sample,
         probe: bool,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let id = &self.device.serial;
         let raw = shell(
             id,
             &format!("{GUARD}\ncd triwizard\nsh bin/triwizard-device-run.sh run {request}"),
         )?;
         let (receipt, data) = raw.split_once('\n').context("missing receipt")?;
-        let (time, code) = receipt.split_once(' ').context("missing timing")?;
+        let mut fields = receipt.split_whitespace();
+        let time = fields.next().context("missing time")?;
+        let code = fields.next().context("missing code")?;
+        if let Some(user) = fields.next() {
+            s.user_s = user.parse()?;
+            s.sys_s = fields.next().context("missing system time")?.parse()?;
+        }
         s.wall_s = time.parse()?;
         s.exit_code = Some(code.parse()?);
         let (trace, rest) = data
             .split_once("TW-OUTPUT\n")
             .context("missing output marker")?;
         let (stdout, log) = rest.split_once("TW-LOG\n").context("missing log marker")?;
+        let (log, diagnostics) = log.split_once("\nTW-DATA\n").unwrap_or((log, ""));
+        let profiling =
+            e.ends_with("profile") || request.split_whitespace().nth(7) == Some("profile");
         s.telemetry = trace
             .split("UP ")
             .skip(1)
@@ -569,7 +580,7 @@ trap - EXIT"
             if expected == 2 {
                 for (key, enabled) in [
                     ("diag_no_barriers", e.ends_with("nobarrier")),
-                    ("profile", e.ends_with("profile")),
+                    ("profile", profiling),
                     ("hot", e.ends_with("hot")),
                 ] {
                     ensure!(
@@ -577,7 +588,7 @@ trap - EXIT"
                         "unconfirmed {key}"
                     );
                 }
-                if e.ends_with("profile") {
+                if profiling {
                     ensure!(
                         s.hex_counters.get("cntfrq").is_some_and(|v| *v > 0)
                             && s.hex_counters.get("t_exec").is_some_and(|v| *v > 0)
@@ -596,8 +607,14 @@ trap - EXIT"
             let o = adb(id).args(["exec-out", "cat", &path]).output()?;
             ensure!(o.status.success(), "save read failed {}", o.status);
             s.save_sha256 = Some(digest(&o.stdout));
-            s.save = Some(save::parse(&o.stdout)?);
-            save::check_busy(s, t)?;
+            if let Some(oracle) = &self.oracle {
+                oracle
+                    .borrow_mut()
+                    .verify(s, t, o.stdout, probe && e == "native")?;
+            } else {
+                s.save = Some(save::parse(&o.stdout)?);
+                save::check_busy(s, t)?;
+            }
         } else {
             s.checksum = Some(stdout.trim().into());
             ensure!(
@@ -605,7 +622,87 @@ trap - EXIT"
                 "checksum mismatch: {stdout}"
             );
         }
-        Ok(())
+        Ok(diagnostics.to_owned())
+    }
+    fn diagnose(&self, r: &Run, e: &str, n: u64, probe: &pmu::Probe) -> pmu::Forensics {
+        let mut f = pmu::Forensics {
+            probe: probe.clone(),
+            ..Default::default()
+        };
+        let launch = |pass: &str, ticks: u64, event: &str| -> Result<(Sample, String)> {
+            let mode = self.mode(e);
+            let command = format!(
+                "{e} warm {mode} openttd-gameplay {ticks} {} 0 {pass} {event}",
+                r.timeout
+            );
+            let mut sample = Sample {
+                ticks: Some(ticks),
+                ..Default::default()
+            };
+            let data = self.attempt(&command, &mode, e, "openttd-gameplay", &mut sample, false)?;
+            Ok((sample, data))
+        };
+        let mut error = |pass: &str, err: anyhow::Error| {
+            eprintln!("{e} {pass}: {err:#}");
+            f.errors.push(format!("{pass}: {err:#}"));
+        };
+        for batch in probe.batches() {
+            eprintln!("{e} · simpleperf stat · {batch}");
+            let pair = (|| -> Result<_> {
+                self.cooldown(r)?;
+                let (short, a) = launch("stat", 20, &batch)?;
+                let (long, b) = launch("stat", n, &batch)?;
+                ensure!(
+                    !pmu::stat(&a).is_empty() && !pmu::stat(&b).is_empty(),
+                    "empty counters: {a} {b}"
+                );
+                Ok(pmu::CounterPair {
+                    short,
+                    long,
+                    raw: [a, b],
+                })
+            })();
+            match pair {
+                Ok(p) => f.stats.push(p),
+                Err(err) => error(&format!("stat {batch}"), err),
+            }
+        }
+        for event in ["cpu-cycles", "task-clock"] {
+            if !probe.events.iter().any(|v| v == event) {
+                continue;
+            }
+            eprintln!("{e} · simpleperf record · {event}");
+            match self
+                .cooldown(r)
+                .and_then(|_| launch("record", n, event))
+                .and_then(|(s, raw)| pmu::report(&raw, s, event))
+            {
+                Ok(pc) => {
+                    f.pc = Some(pc);
+                    break;
+                }
+                Err(err) => error(&format!("record {event}"), err),
+            }
+        }
+        if e == "hex-v2" {
+            eprintln!("{e} · HEX_PROFILE=1");
+            match self.cooldown(r).and_then(|_| launch("profile", n, "")) {
+                Ok((s, _)) => f.profile = Some(s),
+                Err(err) => error("profile", err),
+            }
+        }
+        for ticks in [20, n] {
+            eprintln!("{e} · smaps · {ticks} ticks");
+            match self
+                .cooldown(r)
+                .and_then(|_| launch("smaps", ticks, ""))
+                .and_then(|(s, raw)| Ok((s, smaps::parse(&raw)?)))
+            {
+                Ok(m) => f.memory.push(m),
+                Err(err) => error(&format!("smaps {ticks}"), err),
+            }
+        }
+        f
     }
 }
 impl Backend for Android {
@@ -701,15 +798,27 @@ impl Backend for Android {
                         ..Default::default()
                     };
                 }
-                result => return result,
+                result => return result.map(|_| ()),
             }
         }
         bail!("no execution mode")
     }
 }
-fn on_device(d: Device, r: &Run, file: &Mutex<fs::File>) -> Result<()> {
-    let b = Android::open(d)?;
-    let engines = if r.suite.iter().any(|s| s == "bottleneck") {
+fn on_device(d: Device, r: &Run, file: &Mutex<fs::File>, repo: &Path) -> Result<()> {
+    let mut b = Android::open(d)?;
+    let engines = if r.long_baseline() {
+        b.oracle = Some(RefCell::default());
+        [
+            "native",
+            "hex-stage3a",
+            "hex-v2",
+            "fex",
+            "fex-tso0",
+            "box64ec",
+        ]
+        .map(String::from)
+        .to_vec()
+    } else if r.suite.iter().any(|s| s == "bottleneck") {
         [
             "native",
             "hex-stage2",
@@ -727,22 +836,46 @@ fn on_device(d: Device, r: &Run, file: &Mutex<fs::File>) -> Result<()> {
     } else {
         r.engine_names()
     };
-    let result = experiment::schedule(&b, r, engines, file);
+    let result = experiment::schedule(&b, r, engines, file, repo).and_then(|last| {
+        if r.suite == ["forensics"] {
+            let events = pmu::EVENTS.join(" ");
+            let cmd = format!(
+                "{GUARD}\ncd triwizard\nsh bin/triwizard-device-run.sh perf-probe {events} stalled-cycles-frontend stalled-cycles-backend"
+            );
+            let log = shell(&b.device.serial, &cmd).unwrap_or_else(|err| format!("{err:#}"));
+            let probe = pmu::Probe::parse(log);
+            eprintln!("simpleperf probe: {}", probe.log);
+            for mut t in last {
+                let n = t.baseline.as_ref().context("missing baseline")?.ticks;
+                t.row.unix_s = runner::now();
+                t.forensics = Some(b.diagnose(r, &t.row.engine, n, &probe));
+                t.diagnostic = true;
+                t.row.workload = "openttd-forensics".into();
+                t.row.samples.clear();
+                t.row.ticks_per_s = None;
+                t.write(file)?;
+            }
+        }
+        Ok(())
+    });
     shell(&b.device.serial, &format!("{GUARD}\nrmdir triwizard/.lock"))?;
     result
 }
-pub fn run(target: &str, r: &Run, file: &Mutex<fs::File>) -> Result<()> {
+pub fn run(target: &str, r: &Run, file: &Mutex<fs::File>, repo: &Path) -> Result<()> {
     let devices = select(Some(target), false)?;
     let results: Vec<_> = if r.parallel_devices {
         std::thread::scope(|scope| {
             let jobs: Vec<_> = devices
                 .into_iter()
-                .map(|d| scope.spawn(move || on_device(d, r, file)))
+                .map(|d| scope.spawn(move || on_device(d, r, file, repo)))
                 .collect();
             jobs.into_iter().map(|j| j.join().unwrap()).collect()
         })
     } else {
-        devices.into_iter().map(|d| on_device(d, r, file)).collect()
+        devices
+            .into_iter()
+            .map(|d| on_device(d, r, file, repo))
+            .collect()
     };
     let errors = results
         .into_iter()

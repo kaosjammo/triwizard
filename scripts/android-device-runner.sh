@@ -32,7 +32,7 @@ sense() {
     done
 }
 
-memory() {
+descendants() {
     # $1 is the subreaper, which also adopts detached wineservers.
     (ps -A -o PID,PPID 2>/dev/null || ps -A -o pid,ppid 2>/dev/null) | awk -v root="$1" '
         NR>1 { parent[$1]=$2 }
@@ -40,13 +40,65 @@ memory() {
             p=pid
             while (p>1 && p!=root && p in parent && p!=parent[p]) p=parent[p]
             if (p==root && pid!=root) print pid
-        }}' | while read -r pid; do
-        echo "PID $pid"
-        grep -E '^(Pss|Rss|Private_Dirty):' "/proc/$pid/smaps_rollup" 2>/dev/null || :
+        }}'
+}
+memory() {
+    descendants "$1" | while read -r child; do
+        echo "PID $child"
+        grep -E '^(Pss|Rss|Private_Dirty):' "/proc/$child/smaps_rollup" 2>/dev/null || :
+    done
+}
+
+# simpleperf on Android can change security.perf_harden on startup.
+# Preserve the shell's original setting across each diagnostic invocation.
+perf_setup() {
+    harden=$(getprop security.perf_harden)
+    trap 'if [ "$(getprop security.perf_harden)" != "$harden" ]; then setprop security.perf_harden "$harden"; fi' EXIT
+}
+probe_perf() {
+    printf 'perf_event_paranoid '
+    cat /proc/sys/kernel/perf_event_paranoid 2>&1 || :
+    command -v simpleperf || { echo 'simpleperf missing from shell PATH'; return; }
+    perf_setup
+    simpleperf --version 2>&1 || :
+    for event in "$@"; do
+        echo "TW-EVENT $event"
+        if simpleperf stat -e "$event" /system/bin/true 2>&1; then echo TW-OK; fi
+    done
+}
+capture_tree() {
+    pids=$(descendants "$pid" | sort -n)
+    [ -n "$pids" ] || return 1
+    echo "TW-SNAPSHOT $1"
+    for child in $pids; do
+        dir=/proc/$child
+        read -r comm <"$dir/comm" || return 1
+        # Direct Wine uses ld-linux as its ELF interpreter and sometimes comm.
+        if grep -qE '/wineserver( |$)' "$dir/maps"; then comm=wineserver; fi
+        echo "TW-PID $child $comm"
+        awk '/^[[:xdigit:]]+-[[:xdigit:]]+ |^(Pss|Rss):/' "$dir/smaps" || return 1
+        echo TW-ROLLUP
+        grep -E '^(Pss|Rss):' "$dir/smaps_rollup" || return 1
+        echo TW-END
+    done
+    [ "$pids" = "$(descendants "$pid" | sort -n)" ] && [ ! -s "$lane/receipt" ]
+}
+snapshot() {
+    # Retain the last complete live snapshot if the shim hook is unavailable
+    # (e.g. PRoot). Reject partial reads and trees changing during capture.
+    while kill -0 "$pid" 2>/dev/null && [ ! -s "$lane/receipt" ]; do
+        trigger=live
+        if [ -f "$lane/tmp/tw-freeze" ]; then trigger=exit-save; fi
+        if capture_tree "$trigger" >"$lane/next" 2>"$lane/snapshot-error"; then
+            mv "$lane/next" "$lane/data"
+            if [ "$trigger" = exit-save ]; then rm -f "$lane/tmp/tw-freeze"; break; fi
+        fi
+        sleep 0.12
     done
 }
 
 case "${1:-}" in
+    perf-probe) shift; probe_perf "$@"; exit 0 ;;
     sense) sense; exit 0 ;;
     info)
         for k in ro.product.model ro.product.manufacturer ro.product.cpu.abi ro.soc.model ro.board.platform ro.hardware ro.build.version.release; do
@@ -64,7 +116,9 @@ case "${1:-}" in
     *) exit 64 ;;
 esac
 engine=$1 cache=$2 mode=$3 action=$4 ticks=$5 limit=$6 trace=$7
-unset HODLL64
+pass=${8:-normal}
+events=${9:-}
+unset HODLL64 TW_SNAPSHOT TW_RECORD
 suffix=
 game=ttd/openttd.exe
 unset HEX_ENGINE HEX_PROFILE HEX_V2_HOT HEX_V2_DIAG_UNSAFE_NO_BARRIERS
@@ -142,19 +196,44 @@ case "$mode" in
             -w /work/prefix/drive_c /usr/bin/wine "$@" ;;
     *) exit 64 ;;
 esac
-rm -f "$lane/receipt"
+rm -f "$lane/receipt" "$lane/data" "$lane/tmp/tw-freeze" "$lane/perf.data"
+set -- "$bin/supervise" "$lane/receipt" "$limit" "$@"
+case "$pass" in
+    normal) ;;
+    profile) [ "$engine" = hex-v2 ] || exit 64; export HEX_PROFILE=1 ;;
+    smaps) export TW_SNAPSHOT=1 ;;
+    stat|record)
+        perf_setup
+        # By default stat and record inherit forks. Wrap the subreaper so
+        # detached Wine helpers stay covered and rusage excludes simpleperf.
+        if [ "$pass" = stat ]; then
+            set -- simpleperf stat -e "$events" -o "$lane/data" "$@"
+        else
+            export TW_RECORD=1
+            : >"$lane/pc-maps"
+            set -- simpleperf record -e "$events" -f 1000 -o "$lane/perf.data" "$@"
+        fi ;;
+    *) exit 64 ;;
+esac
 sense >"$lane/trace"
-LD_LIBRARY_PATH="$bin" "$bin/supervise" "$lane/receipt" "$limit" "$@" >"$lane/out" 2>"$lane/log" &
+LD_LIBRARY_PATH="$bin" "$@" >"$lane/out" 2>"$lane/log" &
 pid=$!
 (
+    if [ "$pass" = smaps ]; then snapshot; exit 0; fi
     while kill -0 "$pid" 2>/dev/null; do
         sense
         memory "$pid"
+        if [ "$pass" = record ]; then
+            for child in $(descendants "$pid"); do
+                awk -v p="$child" '$2 ~ /^rwx/ || /tw-pe:/ { print p,$1,$2,$6 }' \
+                    "/proc/$child/maps" 2>/dev/null >>"$lane/pc-maps" || :
+            done
+        fi
         sleep 0.65
     done
 ) >>"$lane/trace" &
 sampler=$!
-wait "$pid"
+if ! wait "$pid"; then wait "$sampler" || :; cat "$lane/log" >&2; exit 75; fi
 sense >"$lane/end"
 wait "$sampler"
 cat "$lane/end" >>"$lane/trace"
@@ -165,3 +244,25 @@ echo TW-OUTPUT
 cat "$lane/out"
 echo TW-LOG
 cat "$lane/log"
+if [ "$pass" = record ]; then
+    simpleperf report -i "$lane/perf.data" --sort dso,symbol --raw-period >"$lane/data" ||
+        simpleperf report -i "$lane/perf.data" --sort dso,symbol >"$lane/data"
+    # Android can label all anonymous mappings [unknown]. Supplement the
+    # DSO report with raw PCs and witnessed mappings from this recording.
+    if grep -Fq '[unknown]' "$lane/data"; then
+        echo TW-MAPS >>"$lane/data"
+        sort -u "$lane/pc-maps" >>"$lane/data"
+        echo TW-PCS >>"$lane/data"
+        simpleperf dump -i "$lane/perf.data" 2>>"$lane/log" | awk '
+            $1=="ip" {ip=$2; pid=""}
+            $1=="pid" && ip {pid=$2; sub(/,$/,"",pid)}
+            $1=="period" && ip && pid {print pid,ip,$2; ip=""}
+        ' >>"$lane/data"
+    fi
+    rm -f "$lane/perf.data" "$lane/pc-maps"
+fi
+case "$pass" in
+    stat|record|smaps)
+        printf '\nTW-DATA\n'
+        if [ -f "$lane/data" ]; then cat "$lane/data"; else cat "$lane/snapshot-error" >&2; exit 76; fi ;;
+esac

@@ -1,4 +1,5 @@
 use super::*;
+mod forensics;
 use crate::{
     experiment::{Trial, paired},
     telemetry::{Reading, energy},
@@ -18,7 +19,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,t
 <p>Each panel uses one device, execution mode and run. Native ARM64 and FEX each provide a 100% reference. Higher is faster and scores can exceed 100%. Rates use verified launches only. A non-positive paired time difference leaves gameplay unresolved.</p>
 <details open><summary>Methodology and build differences</summary>
 <p>Hangover Wine 12.0-rc3 runs both Windows ABIs. Native ARM64 (native-arm64-wine) runs Windows ARM64 code directly in Wine. Untimed +loaddll probes must show the selected executable and zero x86-64 translator DLLs. Under QEMU the host still emulates ARM64. HEX (v2 by default), FEX and Box64EC run Windows x86-64 code.</p>
-<p>Both CPU builds use the same C source and LLVM-MinGW -O2, targeting aarch64-w64-mingw32-clang (NEON) and x86_64-w64-mingw32-clang (SSE2). OpenTTD 16.0 uses the official MSVC Windows ARM64 and x64 releases (RelWithDebInfo) with shared game data, OpenGFX and busy-network.sav. The entire exit save must match at each endpoint. Compiler output and ABI can affect the comparison.</p>
+<p>Both CPU builds use the same C source and LLVM-MinGW -O2, targeting aarch64-w64-mingw32-clang (NEON) and x86_64-w64-mingw32-clang (SSE2). OpenTTD 16.0 uses the official MSVC Windows ARM64 and x64 releases (RelWithDebInfo) with shared game data, OpenGFX and busy-network.sav. The entire exit save must match at each endpoint. Long baselines normalise only the 32-byte DATE.id. Compiler output and ABI can affect the comparison.</p>
 <p>For times, divide reference seconds by contestant seconds. For rates, divide contestant ticks/s by reference ticks/s. Gameplay uses (N − 20) divided by the median paired time difference. Missing or failed references remain unscored. Native probes also exercise each selected workload and endpoint. Their times are excluded, though they can warm caches.</p></details>"#;
 
 fn valid_native(t: &Trial) -> bool {
@@ -54,7 +55,7 @@ fn valid_native(t: &Trial) -> bool {
                 && extra.iter().zip(&r.samples).all(|(s, timed)| {
                     traced(s)
                         && s.ticks == timed.ticks
-                        && s.ticks.is_some_and(|n| save::check_busy(s, n).is_ok())
+                        && s.ticks.is_some_and(|n| verified_save(t, s, n))
                 })
         }
     }
@@ -68,6 +69,29 @@ fn comparison_exe(t: &Trial) -> &str {
     } else {
         &t.row.exe_sha256
     }
+}
+fn verified_save(t: &Trial, s: &Sample, n: u64) -> bool {
+    let Some(b) = &t.baseline else {
+        return save::check_busy(s, n).is_ok();
+    };
+    let Some(native) = t.workload_probes.get(usize::from(n != 20)) else {
+        return false;
+    };
+    (n == 20 || n == b.ticks)
+        && s.ticks == Some(n)
+        && native.ticks == Some(n)
+        && native
+            .load_trace_sha256
+            .as_ref()
+            .is_some_and(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+        && native.exit_code == Some(0)
+        && native.failure.is_none()
+        && s.exit_code == Some(0)
+        && s.failure.is_none()
+        && s.wall_s > 0.
+        && s.save == native.save
+        && s.canonical_sha256 == native.canonical_sha256
+        && save::check_long(s, n).is_ok()
 }
 fn valid_trial(t: &Trial) -> bool {
     let r = &t.row;
@@ -109,7 +133,7 @@ fn valid_trial(t: &Trial) -> bool {
                 && r.samples
                     .iter()
                     .zip(ticks)
-                    .all(|(s, n)| save::check_busy(s, n).is_ok())
+                    .all(|(s, n)| verified_save(t, s, n))
         }
     }
 }
@@ -270,6 +294,24 @@ fn metric(ts: &[&Trial]) -> Option<f64> {
             && t.row.dll_sha256 == ts[0].row.dll_sha256
     }) {
         return None;
+    }
+    if let Some(b) = &ts[0].baseline {
+        let indices: BTreeSet<_> = ts.iter().map(|t| t.row.iteration).collect();
+        if ts.len() != b.iterations as usize
+            || indices.len() != ts.len()
+            || indices.first() != Some(&1)
+            || indices.last() != Some(&b.iterations)
+            || ts.iter().any(|t| {
+                diagnostic(t)
+                    || t.baseline.as_ref().is_none_or(|other| {
+                        other.ticks != b.ticks
+                            || other.iterations != b.iterations
+                            || other.min_delta_s != b.min_delta_s
+                    })
+            })
+        {
+            return None;
+        }
     }
     if w == "openttd-gameplay" {
         let delta = stats::median(
@@ -538,8 +580,13 @@ pub fn render(trials: &[Trial]) -> Result<String> {
             out.push_str("</section>");
             continue;
         }
+        let mut long = BTreeMap::new();
         let mut groups = BTreeMap::new();
         for t in ts {
+            if let Some(baseline) = &t.baseline {
+                long.entry(baseline.ticks).or_insert_with(Vec::new).push(t);
+                continue;
+            }
             groups
                 .entry((
                     &t.row.workload,
@@ -549,6 +596,9 @@ pub fn render(trials: &[Trial]) -> Result<String> {
                 ))
                 .or_insert_with(Vec::new)
                 .push(t);
+        }
+        for (_, rows) in long {
+            forensics::render(&mut out, &rows);
         }
         for ((w, c, _, n), rows) in groups {
             if let Some(n) = n {
@@ -581,6 +631,9 @@ fn comparison_groups(rows: &[Trial]) -> Result<Groups<'_>> {
     let mut seen = BTreeSet::new();
     let first = rows.first().context("empty run")?;
     for t in rows {
+        if t.forensics.is_some() {
+            continue;
+        }
         let r = &t.row;
         ensure!(
             r.schema == 2
@@ -703,6 +756,110 @@ pub fn compare(before: &[Trial], after: &[Trial]) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn verified_forensics_sections_exclude_instrumented_times() {
+        let mut rows = parse_trials(include_str!("../../results/fold6-live1.jsonl")).unwrap();
+        rows.retain(|t| {
+            t.row.workload == "openttd-gameplay"
+                && ["native", "hex-v2", "fex"].contains(&t.row.engine.as_str())
+        });
+        let mut native = rows
+            .iter()
+            .find(|t| t.row.engine == "native")
+            .unwrap()
+            .workload_probes
+            .clone();
+        for p in &mut native {
+            p.canonical_sha256 = p.save_sha256.clone();
+        }
+        for t in &mut rows {
+            t.baseline = Some(experiment::Baseline {
+                ticks: 5000,
+                iterations: 1,
+                min_delta_s: 1.5,
+            });
+            t.workload_probes = native.clone();
+            for s in &mut t.row.samples {
+                s.canonical_sha256 = s.save_sha256.clone();
+            }
+            assert!(valid_trial(t));
+        }
+        let t = rows.iter().find(|t| t.row.engine == "hex-v2").unwrap();
+        let mut attachment: Trial =
+            serde_json::from_value(serde_json::to_value(t).unwrap()).unwrap();
+        let mut profile = t.row.samples[1].clone();
+        profile.wall_s *= 1.25;
+        for (k, n) in [
+            ("t_exec", 50),
+            ("t_dispatch", 25),
+            ("t_ec", 10),
+            ("t_compile", 15),
+        ] {
+            profile.hex_counters.insert(k.into(), n);
+        }
+        let m=smaps::parse("TW-SNAPSHOT live\nTW-PID 5 wine\n10-20 rw-p 0 00:00 0\nPss: 1024 kB\nRss: 2048 kB\nTW-ROLLUP\nPss: 1024 kB\nRss: 2048 kB\nTW-END\n").unwrap();
+        attachment.forensics = Some(pmu::Forensics {
+            stats: vec![pmu::CounterPair {
+                short: t.row.samples[0].clone(),
+                long: t.row.samples[1].clone(),
+                raw: [
+                    "200 instructions\n100 cpu-cycles".into(),
+                    "2600 instructions\n1100 cpu-cycles".into(),
+                ],
+            }],
+            pc: Some(
+                pmu::report(
+                    "55 //anon f\n45 hex.dll x",
+                    t.row.samples[1].clone(),
+                    "cpu-cycles",
+                )
+                .unwrap(),
+            ),
+            profile: Some(profile),
+            memory: vec![(t.row.samples[1].clone(), m)],
+            errors: vec!["<permission denied>".into()],
+            ..Default::default()
+        });
+        attachment.row.samples.clear();
+        attachment.row.workload = "openttd-forensics".into();
+        attachment.diagnostic = true;
+        rows.push(attachment);
+        let html = render(&rows).unwrap();
+        for part in [
+            "Steady-state throughput",
+            "95% bootstrap CI",
+            "MAD ticks/s",
+            "Hardware PMU",
+            "2400",
+            "2.400",
+            "PC samples and profiler audit",
+            "25.0%",
+            "-5.000",
+            "VMA memory autopsy",
+            "Stacked PSS MiB",
+            "1.00 / 2.00",
+            "&lt;permission denied&gt;",
+        ] {
+            assert!(html.contains(part), "{part}");
+        }
+        assert_eq!(comparison_groups(&rows).unwrap().len(), 3);
+        for tag in [
+            "svg", "table", "section", "tbody", "tr", "article", "details",
+        ] {
+            assert_eq!(
+                html.matches(&format!("<{tag}")).count(),
+                html.matches(&format!("</{tag}>")).count()
+            );
+        }
+        assert!(html.starts_with("<!doctype html>") && html.ends_with("</html>"));
+        rows[0].row.samples[1]
+            .save
+            .as_mut()
+            .unwrap()
+            .city_sha256
+            .clear();
+        assert!(!valid_trial(&rows[0]));
+    }
     #[test]
     fn four_engine_replay_and_native_load_evidence() {
         let raw = fs::read_to_string("results/lab-native-qemu.jsonl").unwrap();
