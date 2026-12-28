@@ -390,7 +390,7 @@ if [ -f manifest ]; then cat manifest; fi"
             let mut tar = Command::new("tar")
                 .arg("-C")
                 .arg(&dir)
-                .args(["-chf", "-", "."])
+                .args(["--hard-dereference", "-chf", "-", "."])
                 .stdout(Stdio::piped())
                 .spawn()?;
             let remove = stale
