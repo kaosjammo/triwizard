@@ -1,0 +1,215 @@
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\wineboot.exe" at 00007FF63DBC0000: builtin
+002c:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ws2_32.dll" at 00006FF485300000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\dnsapi.dll" at 00006FF4851A0000: builtin
+002c:err:wineboot:process_run_key Error running cmd L"C:\\windows\\system32\\winemenubuilder.exe -a -r" (126).
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\services.exe" at 00007FF708480000: builtin
+003c:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\userenv.dll" at 00006FF4850B0000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cfgmgr32.dll" at 00006FF484BA0000: builtin
+003c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\setupapi.dll" at 00006FF484D20000: builtin
+0048:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\winedevice.exe" at 00007FF62AC10000: builtin
+0048:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+0048:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+0048:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+0048:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+0048:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+0048:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+0048:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+0048:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+0048:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ntoskrnl.exe" at 00006FF4848E0000: builtin
+0048:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+0054:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\drivers\\mountmgr.sys" at 00006FF4847A0000: builtin
+0054:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cfgmgr32.dll" at 00006FF484BA0000: builtin
+0054:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\setupapi.dll" at 00006FF484D20000: builtin
+006c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\plugplay.exe" at 00007FF697200000: builtin
+006c:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+006c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+006c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+006c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+006c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+006c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+006c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+006c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+006c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+0084:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\svchost.exe" at 00007FF630310000: builtin
+0084:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+0084:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+0084:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+0084:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+0084:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+0084:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+0084:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+0084:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\wevtsvc.dll" at 00006FF4846C0000: builtin
+0084:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+0084:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+0054:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\drivers\\nsiproxy.sys" at 00006FF4845E0000: builtin
+0054:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\dnsapi.dll" at 00006FF4851A0000: builtin
+0054:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\nsi.dll" at 00006FF484230000: builtin
+0054:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ws2_32.dll" at 00006FF485300000: builtin
+0054:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\iphlpapi.dll" at 00006FF484320000: builtin
+0054:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\drivers\\ndis.sys" at 00006FF4844F0000: builtin
+009c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\winedevice.exe" at 00007FF62AC10000: builtin
+009c:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+009c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+009c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+009c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+009c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+009c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+009c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+009c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+009c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ntoskrnl.exe" at 00006FF4848E0000: builtin
+009c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+00a4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\drivers\\hidparse.sys" at 00006FF484000000: builtin
+00a4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\drivers\\winebus.sys" at 00006FF484120000: builtin
+00a4:err:ntoskrnl:ZwLoadDriver failed to create driver L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\winebus": c0000135
+003c:fixme:service:scmdatabase_autostart_services Auto-start service L"winebus" failed to start: 126
+00b8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\winedevice.exe" at 00007FF62AC10000: builtin
+00b8:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+00b8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+00b8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+00b8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+00b8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+00b8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+00b8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+00b8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+00b8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ntoskrnl.exe" at 00006FF4848E0000: builtin
+00b8:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+00c4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\drivers\\wineusb.sys" at 00006FF484140000: builtin
+00c4:err:wineusb:DriverEntry Failed to initialize Unix library, status 0xc0000135.
+00c4:err:ntoskrnl:ZwLoadDriver failed to create driver L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\wineusb": c0000135
+003c:fixme:service:scmdatabase_autostart_services Auto-start service L"wineusb" failed to start: 126
+00d4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\winedevice.exe" at 00007FF62AC10000: builtin
+00d4:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+00d4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+00d4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+00d4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+00d4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+00d4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+00d4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+00d4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+00d4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ntoskrnl.exe" at 00006FF4848E0000: builtin
+00d4:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+00dc:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\drivers\\winebth.sys" at 00006FF4840E0000: builtin
+00dc:err:ntoskrnl:ZwLoadDriver failed to create driver L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\winebth": c00000e5
+003c:fixme:service:scmdatabase_autostart_services Auto-start service L"winebth" failed to start: 1359
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\shcore.dll" at 00006FF482E30000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\win32u.dll" at 00006FF481F10000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\gdi32.dll" at 00006FF482070000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\user32.dll" at 00006FF482510000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\shlwapi.dll" at 00006FF482F50000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\shell32.dll" at 00006FF4831B0000: builtin
+Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\imm32.dll" at 00006FF481D90000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\combase.dll" at 00006FF481430000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\coml2.dll" at 00006FF4812F0000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ole32.dll" at 00006FF481750000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\mpr.dll" at 00006FF480E30000: builtin
+002c:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\wininet.dll" at 00006FF480F70000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\ttd\\openttd.exe" at 00007FF62EBB0000: native
+0024:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\win32u.dll" at 00006FF482890000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\gdi32.dll" at 00006FF4829F0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\user32.dll" at 00006FF482E90000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\OPENGL32.dll" at 00006FF4837B0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\WS2_32.dll" at 00006FF485300000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\combase.dll" at 00006FF481C60000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\coml2.dll" at 00006FF481B20000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ole32.dll" at 00006FF481F80000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msacm32.dll" at 00006FF4819C0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\WINMM.dll" at 00006FF4825C0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\IMM32.dll" at 00006FF481840000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\USP10.dll" at 00006FF4817F0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\oleaut32.dll" at 00006FF480E20000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\jsproxy.dll" at 00006FF4813F0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\WINHTTP.dll" at 00006FF481540000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\bcrypt.dll" at 00006FF480A40000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\shcore.dll" at 00006FF47F640000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\shlwapi.dll" at 00006FF47F760000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\SHELL32.dll" at 00006FF47F9C0000: builtin
+Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\wined3d.dll" at 00006FF47BCE0000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\dxgi.dll" at 00006FF47ED10000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\d3d11.dll" at 00006FF47EFF0000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\explorer.exe" at 00007FF65AA90000: builtin
+00f0:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\win32u.dll" at 00006FF482890000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\gdi32.dll" at 00006FF4829F0000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\user32.dll" at 00006FF482E90000: builtin
+Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\imm32.dll" at 00006FF481840000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\winex11.drv" at 00006FF47BBF0000: builtin
+00f0:trace:loaddll:free_modref Unloaded module L"C:\\windows\\system32\\winex11.drv" : builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\winewayland.drv" at 00006FF47BBF0000: builtin
+00f0:trace:loaddll:free_modref Unloaded module L"C:\\windows\\system32\\winewayland.drv" : builtin
+00f0:err:vulkan:vulkan_init_once Failed to load libvulkan.so.1
+00f0:err:wgl:egl_init Failed to load libEGL.so.1: libEGL.so.1: cannot open shared object file: No such file or directory
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\uxtheme.dll" at 00006FF47BB00000: builtin
+00f0:err:winediag:nodrv_CreateWindow Application tried to create a window, but no driver could be loaded.
+00f0:err:winediag:nodrv_CreateWindow L"The explorer process failed to start."
+00f0:err:systray:initialize_systray Could not create tray window
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\shcore.dll" at 00006FF47F640000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\shlwapi.dll" at 00006FF47F760000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\shell32.dll" at 00006FF47F9C0000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\combase.dll" at 00006FF481C60000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\coml2.dll" at 00006FF481B20000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ole32.dll" at 00006FF481F80000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\oleaut32.dll" at 00006FF480E20000: builtin
+00f0:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\actxprxy.dll" at 00006FF47B900000: builtin
+0108:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcss.exe" at 00007FF6135D0000: builtin
+0108:trace:loaddll:build_ntdll_module Loaded L"C:\\windows\\system32\\ntdll.dll" at 00006FF4876C0000: builtin
+0108:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernelbase.dll" at 00006FF486AB0000: builtin
+0108:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\kernel32.dll" at 00006FF487370000: builtin
+0108:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\ucrtbase.dll" at 00006FF485B70000: builtin
+0108:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\sechost.dll" at 00006FF486250000: builtin
+0108:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\msvcrt.dll" at 00006FF4855B0000: builtin
+0108:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\advapi32.dll" at 00006FF4863C0000: builtin
+0108:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\cryptbase.dll" at 00006FF4854C0000: builtin
+0108:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\rpcrt4.dll" at 00006FF486640000: builtin
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\uxtheme.dll" at 00006FF47BB00000: builtin
+0128:fixme:kernelbase:AppPolicyGetThreadInitializationType FFFFFFFFFFFFFFFA, 00000080DC28FFA0
+0024:trace:loaddll:free_modref Unloaded module L"C:\\windows\\system32\\d3d11.dll" : builtin
+0024:trace:loaddll:free_modref Unloaded module L"C:\\windows\\system32\\dxgi.dll" : builtin
+0024:trace:loaddll:free_modref Unloaded module L"C:\\windows\\system32\\wined3d.dll" : builtin
+0024:fixme:kernelbase:AppPolicyGetProcessTerminationMethod FFFFFFFFFFFFFFFA, 00000080DAADFF30

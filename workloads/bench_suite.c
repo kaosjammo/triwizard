@@ -1,7 +1,8 @@
 // Fixed input, unsigned wraparound and no CRT. Each pass sorts 64 KiB of keys,
 // searches them through an indirect index, then encodes a repeated byte stream.
 #include <stdint.h>
-#include <emmintrin.h>
+// Four unsigned lanes on both targets (SSE2 on x86-64, NEON on ARM64).
+typedef uint32_t u32x4 __attribute__((vector_size(16)));
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -27,7 +28,7 @@ static void sift(unsigned root, unsigned size) {
 
 static uint32_t benchmark(void) {
     uint32_t h = 12345, lanes[4];
-    __m128i sum = _mm_set_epi32(1,3,5,7);
+    u32x4 sum = {7, 5, 3, 1};
     for (unsigned pass = 0; pass < 24; ++pass) {
         for (unsigned i = 0; i < N; ++i) {
             keys[i] = h = steps[h & 1](h+i);
@@ -51,14 +52,15 @@ static uint32_t benchmark(void) {
             bytes[i] = (uint8_t)h;
         }
 #ifdef __clang__
-        // Keep input generation scalar. The loop below controls the SSE2 mix.
+        // Keep input generation scalar. The loop below controls the SIMD mix.
 #pragma clang loop vectorize(disable)
 #endif
         for (unsigned i = N; i < sizeof bytes; ++i)
             bytes[i] = i%97 ? bytes[i-4096] : (uint8_t)(h+i);
         for (unsigned i = 0; i < sizeof bytes; i+=16) {
-            __m128i x = _mm_loadu_si128((const __m128i *)(bytes+i));
-            sum = _mm_add_epi32(sum, _mm_xor_si128(_mm_srli_epi32(x, 5), _mm_shuffle_epi32(x,0x39)));
+            u32x4 x;
+            __builtin_memcpy(&x, bytes+i, sizeof x);
+            sum += (x >> 5) ^ __builtin_shufflevector(x, x, 1, 2, 3, 0);
         }
         for (unsigned i = 0; i < sizeof bytes;) {
             unsigned slot = ((bytes[i] << 4) ^ bytes[(i+1) % sizeof bytes]) & 4095;
@@ -71,7 +73,7 @@ static uint32_t benchmark(void) {
             i += n >= 4 ? n : 1;
         }
     }
-    _mm_storeu_si128((__m128i *)lanes, sum);
+    __builtin_memcpy(lanes, &sum, sizeof lanes);
     return h ^ lanes[0] ^ lanes[1] ^ lanes[2] ^ lanes[3];
 }
 #ifdef _WIN32

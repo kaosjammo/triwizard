@@ -24,10 +24,12 @@ fn parallel_devices_and_failed_probe_receipts() {
     )
     .unwrap();
     let manifest = format!(
-        "{:x}  bin/triwizard-device-run.sh\n{}  engines/libarm64ecfex.dll\n{}  work/bench_suite.exe\n",
+        "{:x}  bin/triwizard-device-run.sh\n{}  engines/libarm64ecfex.dll\n{}  work/bench_suite.exe\n{}  work/microbench-arm64.exe\n{}  work/bench_suite-arm64.exe\n",
         Sha256::digest(include_bytes!("../scripts/android-device-runner.sh")),
         archived["dll_sha256"].as_str().unwrap(),
-        archived["exe_sha256"].as_str().unwrap()
+        archived["exe_sha256"].as_str().unwrap(),
+        "1".repeat(64),
+        "2".repeat(64)
     );
     let key = format!("{:x}", Sha256::digest(&manifest));
     fs::write(cache.join(format!("{key}.manifest")), manifest).unwrap();
@@ -52,6 +54,13 @@ case "$5" in
     *'sh bin/triwizard-device-run.sh run '*)
         if [[ $2 == phone && $5 == *android-direct* ]]; then
             printf '0.050 126\nTW-OUTPUT\nTW-LOG\nloader blocked\n'
+        elif [[ $5 == *'run native '* ]]; then
+            case "$5" in
+                *' probe 0 360 1') printf '2.0 0\nTW-OUTPUT\nTRIWIZARD aba8e2f9\nTW-LOG\n0024:trace:loaddll:build_module Loaded L"microbench.exe" at 00: native\n' ;;
+                *' cpu 0 360 1') printf '1.0 0\nTW-OUTPUT\nTRIWIZARD 50cd7709\nTW-LOG\n0024:trace:loaddll:build_module Loaded L"bench_suite.exe" at 00: native\n' ;;
+                *' cpu 0 360 0') printf '1.5 0\nTW-OUTPUT\nTRIWIZARD 50cd7709\nTW-LOG\n' ;;
+                *) exit 90 ;;
+            esac
         elif [[ $5 == *' probe '* ]]; then
             printf '2.0 0\nTW-OUTPUT\nTRIWIZARD aba8e2f9\nTW-LOG\n0024:trace:loaddll:build_module Loaded L"libarm64ecfex.dll" at 00: builtin\n'
         elif [[ $2 == phone ]]; then
@@ -74,7 +83,7 @@ esac
             "all",
             "--parallel-devices",
             "--engines",
-            "fex",
+            "native,fex",
             "--suite",
             "cpu",
             "--iterations",
@@ -90,7 +99,27 @@ esac
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(rows.len(), 2, "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(rows.len(), 4, "{}", String::from_utf8_lossy(&o.stderr));
+    let native: Vec<_> = rows.iter().filter(|r| r["engine"] == "native").collect();
+    assert_eq!(native.len(), 2);
+    for r in native {
+        assert!(r["failure"].is_null(), "{r}");
+        assert_eq!(r["runtime"], "native-arm64-wine");
+        assert!(r["dll_sha256"].is_null());
+        assert_eq!(r["exe_sha256"], "2".repeat(64));
+        assert_eq!(r["x64_exe_sha256"], archived["exe_sha256"]);
+        assert_eq!(r["workload_probes"][0]["wall_s"], 1.0);
+        assert_eq!(r["samples"][0]["wall_s"], 1.5);
+        assert_eq!(
+            r["exec_mode"],
+            if r["hardware"]["transport"] == "usb" {
+                "android-proot"
+            } else {
+                "android-direct"
+            }
+        );
+    }
+    let rows: Vec<_> = rows.iter().filter(|r| r["engine"] == "fex").collect();
     let usb = rows
         .iter()
         .find(|r| r["hardware"]["transport"] == "usb")

@@ -227,6 +227,24 @@ impl Bundle {
         }
         Ok(())
     }
+    fn add_executables(
+        &mut self,
+        mut build: impl FnMut(&str, bool) -> Result<PathBuf>,
+    ) -> Result<()> {
+        for e in ["hex", "native"] {
+            for w in ["micro", "cpu", "openttd"] {
+                // The x64 OpenTTD executable comes with the shared data tree.
+                if e == "hex" && w == "openttd" {
+                    continue;
+                }
+                self.add(
+                    &format!("work/{}", workload_file(e, w)),
+                    build(w, e == "native")?,
+                )?;
+            }
+        }
+        Ok(())
+    }
     fn prepare(lab: &Lab, stage2: bool) -> Result<Self> {
         output(
             Command::new("bash")
@@ -267,7 +285,7 @@ impl Bundle {
             "scripts/android-device-runner.sh",
         )?;
         b.add("bin/wineserver", "scripts/android-wineserver.sh")?;
-        for e in ENGINES {
+        for e in TRANSLATORS {
             b.add(engine_path(e), lab.engine(e)?.0)?;
         }
         if stage2 {
@@ -277,12 +295,13 @@ impl Bundle {
             );
             b.add(engine_path("hex-stage2"), ".cache/hex.dll")?;
         }
-        for name in ["microbench", "bench_suite"] {
-            b.add(
-                &format!("work/{name}.exe"),
-                runner::compile(lab, &lab.root.join(".cache"), name)?,
-            )?;
-        }
+        b.add_executables(|w, native| {
+            if w == "openttd" {
+                runner::native_game(lab)
+            } else {
+                runner::compile(lab, &lab.root.join(".cache"), w, native)
+            }
+        })?;
         b.add("work/ttd", lab.repo.join(".cache/openttd"))?;
         b.add("work/ttd/openttd.cfg", "workloads/openttd.cfg")?;
         b.add(
@@ -315,7 +334,11 @@ impl Bundle {
         }
         fs::write(cache, serde_json::to_vec(&next)?)?;
         ensure!(
-            b.hashes.get("work/ttd/openttd.exe").map(String::as_str) == Some(OTTD)
+            b.hashes
+                .get("work/openttd-arm64/openttd.exe")
+                .map(String::as_str)
+                == Some(OTTD_ARM)
+                && b.hashes.get("work/ttd/openttd.exe").map(String::as_str) == Some(OTTD)
                 && b.hashes
                     .get("work/ttd/busy-network.sav")
                     .map(String::as_str)
@@ -527,7 +550,8 @@ trap - EXIT"
             "{mode} exit {code}: {log}"
         );
         if probe {
-            runner::verify(log, e.split('-').next().unwrap())?;
+            runner::verify(log, e.split('-').next().unwrap(), w)?;
+            s.load_trace_sha256 = Some(digest(log.as_bytes()));
         }
         if e.starts_with("hex") && e != "hex-stage2" {
             let expected = if e == "hex-stage3a" { 1 } else { 2 };
@@ -580,14 +604,14 @@ impl Backend for Android {
         serde_json::json!(self.device)
     }
     fn hash(&self, key: &str) -> Option<String> {
-        self.manifest
-            .get(match key {
-                "micro" => "work/microbench.exe",
-                "cpu" => "work/bench_suite.exe",
-                w if w.starts_with("openttd-") => "work/ttd/openttd.exe",
-                _ => engine_path(key),
-            })
-            .cloned()
+        if key == "native" {
+            return None;
+        }
+        if key.ends_with(".exe") {
+            self.manifest.get(&format!("work/{key}")).cloned()
+        } else {
+            self.manifest.get(engine_path(key)).cloned()
+        }
     }
     fn mode(&self, e: &str) -> String {
         self.modes
@@ -630,24 +654,27 @@ impl Backend for Android {
         probe: bool,
     ) -> Result<()> {
         ensure!(
-            self.hash(e).is_some(),
+            (e == "native" && self.hash(workload_file(e, w)).is_some())
+                || (e != "native" && self.hash(e).is_some()),
             "missing deployed {e} (use --include-stage2)"
         );
-        let action = if probe { "probe" } else { w };
-        let modes = if probe {
+        let initial = probe && w == "micro";
+        let action = if initial { "probe" } else { w };
+        let modes = if initial {
             vec!["android-direct".into(), "android-proot".into()]
         } else {
             vec![self.mode(e)]
         };
         for mode in modes {
             let cmd = format!(
-                "{e} {cache} {mode} {action} {} {}",
+                "{e} {cache} {mode} {action} {} {} {}",
                 s.ticks.unwrap_or(0),
-                r.timeout
+                r.timeout,
+                u8::from(probe)
             );
             self.modes.borrow_mut().insert(e.into(), mode.clone());
             match self.attempt(&cmd, &mode, e, w, s, probe) {
-                Err(err) if probe && mode == "android-direct" => {
+                Err(err) if initial && mode == "android-direct" && s.exit_code != Some(0) => {
                     let reason = format!("direct probe exit {:?}: {err:#}", s.exit_code);
                     eprintln!("{e} {reason}, trying PRoot");
                     *s = Sample {
@@ -665,6 +692,7 @@ fn on_device(d: Device, r: &Run, file: &Mutex<fs::File>) -> Result<()> {
     let b = Android::open(d)?;
     let engines = if r.suite.iter().any(|s| s == "bottleneck") {
         [
+            "native",
             "hex-stage2",
             "hex-stage3a",
             "hex-v2",
@@ -678,7 +706,7 @@ fn on_device(d: Device, r: &Run, file: &Mutex<fs::File>) -> Result<()> {
         .map(String::from)
         .to_vec()
     } else {
-        r.engines.clone()
+        r.engine_names()
     };
     let result = experiment::schedule(&b, r, engines, file);
     shell(&b.device.serial, &format!("{GUARD}\nrmdir triwizard/.lock"))?;
@@ -733,6 +761,39 @@ mod tests {
             parse_device("emulator-5554", "ro.product.cpu.abi=x86_64").abi,
             "x86_64"
         );
+    }
+    #[test]
+    fn native_payload_is_incremental_without_an_engine_dll() {
+        let mut bundle = Bundle::default();
+        bundle
+            .add_executables(|w, arm| {
+                Ok(PathBuf::from(match (w, arm) {
+                    ("openttd", true) => "workloads/openttd.cfg",
+                    ("micro", _) => "workloads/microbench.c",
+                    ("cpu", _) => "workloads/bench_suite.c",
+                    _ => panic!("unexpected payload"),
+                }))
+            })
+            .unwrap();
+        let files: Manifest = bundle
+            .files
+            .iter()
+            .map(|(p, f)| (p.clone(), hash(f).unwrap()))
+            .collect();
+        let old = files
+            .clone()
+            .into_iter()
+            .filter(|(p, _)| !p.contains("arm64"))
+            .collect();
+        assert_eq!(
+            changed(&read_manifest(&manifest_text(&files)).unwrap(), &old),
+            [
+                "work/bench_suite-arm64.exe",
+                "work/microbench-arm64.exe",
+                "work/openttd-arm64/openttd.exe"
+            ]
+        );
+        assert_eq!(files.len(), 5);
     }
     #[test]
     fn incremental_update() {

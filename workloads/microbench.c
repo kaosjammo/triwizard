@@ -1,6 +1,7 @@
 // Deterministic, unsigned arithmetic. No CRT, timer or input in the loop.
 #include <stdint.h>
-#include <emmintrin.h>
+// Four unsigned lanes on both targets (SSE2 on x86-64, NEON on ARM64).
+typedef uint32_t u32x4 __attribute__((vector_size(16)));
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -13,15 +14,15 @@ static uint32_t (*volatile steps[])(uint32_t) = { mix, rotate };
 
 static uint32_t benchmark(void) {
     uint32_t x = 12345, lanes[4];
-    __m128i v = _mm_set_epi32(2, 3, 5, 7);
+    u32x4 v = {7, 5, 3, 2};
     for (uint32_t i = 0; i < 2000000; ++i) {
         x = steps[x & 1](x + i);
         if (x & 0x1000) x ^= rotate(i);
         else x += mix(i);
-        v = _mm_add_epi32(v, _mm_set1_epi32((int)x));
-        v = _mm_xor_si128(_mm_shuffle_epi32(v, 0x39), _mm_srli_epi32(v, 7));
+        v += x;
+        v = __builtin_shufflevector(v, v, 1, 2, 3, 0) ^ (v >> 7);
     }
-    _mm_storeu_si128((__m128i *)lanes, v);
+    __builtin_memcpy(lanes, &v, sizeof lanes);
     return x ^ lanes[0] ^ (lanes[1] + 3 * lanes[2]) ^ lanes[3];
 }
 

@@ -22,7 +22,62 @@ const FEX: &str = "c374dbee9a58cdb4ce9f727b0d7af9269e6043fdb0f7f4e1608a797cd7af7
 const OTTD: &str = "90c82ddd0136088cd705c95cbe3e249dd9455a5a2fc142693286e23b118e0af7";
 const CPU_SUM: &str = "TRIWIZARD 50cd7709";
 const CHECKSUM: &str = "TRIWIZARD aba8e2f9";
-const ENGINES: [&str; 3] = ["hex", "fex", "box64ec"];
+const OTTD_ARM: &str = "65a9ca9aeb01d00dbffdc98ff96d19a87652cd3be188a9487b188a13de86c812";
+const NATIVE: &str = "native-arm64-wine";
+const TRANSLATORS: [&str; 3] = ["hex", "fex", "box64ec"];
+const ENGINES: [&str; 4] = ["native", "hex", "fex", "box64ec"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Ord, PartialOrd, clap::ValueEnum)]
+enum Engine {
+    Native,
+    #[value(alias = "hex-v2")]
+    Hex,
+    Fex,
+    Box64ec,
+}
+impl Run {
+    fn engine_names(&self) -> Vec<String> {
+        use clap::ValueEnum;
+        self.engines
+            .iter()
+            .map(|e| e.to_possible_value().unwrap().get_name().into())
+            .collect()
+    }
+}
+fn openttd_hash(e: &str) -> &'static str {
+    if e == "native" { OTTD_ARM } else { OTTD }
+}
+fn workload_file(e: &str, w: &str) -> &'static str {
+    match (e == "native", w) {
+        (true, "micro") => "microbench-arm64.exe",
+        (true, "cpu") => "bench_suite-arm64.exe",
+        (true, _) => "openttd-arm64/openttd.exe",
+        (false, "micro") => "microbench.exe",
+        (false, "cpu") => "bench_suite.exe",
+        (false, _) => "ttd/openttd.exe",
+    }
+}
+fn probe_name(e: &str) -> &'static str {
+    if e == "native" {
+        NATIVE
+    } else {
+        dll(e.split('-').next().unwrap())
+    }
+}
+fn valid_engine(r: &Row) -> bool {
+    let base = r.engine.split('-').next().unwrap();
+    ENGINES.contains(&base)
+        && (base != "native" || r.engine == "native")
+        && r.probe.as_deref() == Some(probe_name(&r.engine))
+        && if base == "native" {
+            r.dll_sha256.is_none()
+        } else {
+            r.dll_sha256
+                .as_deref()
+                .is_some_and(|sha| recognised_engine(base, sha))
+        }
+}
+
 fn dll(e: &str) -> &'static str {
     match e {
         "hex" => "hex.dll",
@@ -123,9 +178,14 @@ struct Run {
     sustained_mins: u32,
     #[arg(long,value_parser=clap::value_parser!(u64).range(21..=2147483647))]
     ticks: Option<u64>,
-    #[arg(long,value_delimiter=',',default_value="hex,fex,box64ec",value_parser=ENGINES)]
-    engines: Vec<String>,
-    #[arg(long,value_delimiter=',',default_value="full",value_parser=["micro","openttd","full","cpu","startup","gameplay","sustained","bottleneck","openttd-startup","openttd-gameplay","openttd-sustained"])]
+    #[arg(
+        long,
+        value_delimiter = ',',
+        default_value = "native,hex,fex,box64ec",
+        value_enum
+    )]
+    engines: Vec<Engine>,
+    #[arg(long,value_delimiter=',',default_value="full",value_parser=["micro","openttd","full","cpu","cpu-suite","startup","gameplay","sustained","bottleneck","openttd-startup","openttd-gameplay","openttd-sustained"])]
     suite: Vec<String>,
     #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u32).range(1..))]
     iterations: u32,
@@ -141,7 +201,7 @@ struct Run {
     #[arg(long,default_value_t=360,value_parser=clap::value_parser!(u32).range(1..))]
     timeout: u32,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 struct Build {
     mode: String,
     host: String,
@@ -157,6 +217,8 @@ struct Build {
 struct Sample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     elapsed_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    load_trace_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     telemetry: Vec<telemetry::Reading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,7 +339,8 @@ impl Lab {
         let p = match e {
             "hex" => self.hex.clone(),
             "fex" => self.sys.join("usr/lib/wine/aarch64-windows").join(dll(e)),
-            _ => self.root.join(".cache/engines/box64ec/box64ec.dll"),
+            "box64ec" => self.root.join(".cache/engines/box64ec/box64ec.dll"),
+            _ => bail!("no translator for {e}"),
         };
         let bytes =
             fs::read(&p).with_context(|| format!("{} unavailable at {}", e, p.display()))?;
@@ -324,7 +387,7 @@ fn main() -> Result<()> {
                 } => android::deploy(lab, &device, include_stage2),
                 Action::Check => {
                     let mut ok = true;
-                    for e in ENGINES {
+                    for e in TRANSLATORS {
                         match lab.engine(e) {
                             Ok((p, sha)) => println!("OK {e} {sha} {}", p.display()),
                             Err(err) => {
@@ -338,6 +401,12 @@ fn main() -> Result<()> {
                         "OpenTTD mismatch"
                     );
                     println!("OK OpenTTD 16.0 {OTTD}");
+                    runner::native_game(&lab)?;
+                    for w in ["micro", "cpu"] {
+                        let exe = runner::compile(&lab, &lab.root.join(".cache"), w, true)?;
+                        println!("OK native {w} {}", hash(exe)?);
+                    }
+                    println!("OK {NATIVE} OpenTTD 16.0 {OTTD_ARM}");
                     ensure!(ok, "one or more engines unavailable");
                     Ok(())
                 }

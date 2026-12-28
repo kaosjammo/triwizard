@@ -81,7 +81,7 @@ fn script(p: PathBuf, body: &str) -> Result<()> {
     fs::set_permissions(p, fs::Permissions::from_mode(0o755))?;
     Ok(())
 }
-fn prepare(lab: &Lab, base: &Path) -> Result<String> {
+fn prepare(lab: &Lab, base: &Path, native: bool, game: bool) -> Result<()> {
     fs::copy(std::env::current_exe()?, base.join("supervisor"))?;
     let sys = base.join("sys");
     copy_tree(&lab.sys, &sys)?;
@@ -114,19 +114,64 @@ fn prepare(lab: &Lab, base: &Path) -> Result<String> {
             && hash(sys.join("usr/lib/wine/aarch64-windows/ntdll.dll"))? == lab.build.ntdll_sha256,
         "Wine changed"
     );
-    let exe = compile(lab, base, "microbench")?;
-    fs::copy(
-        compile(lab, base, "bench_suite")?,
-        base.join("bench_suite.exe"),
-    )?;
-    fs::copy(&exe, base.join("microbench.exe"))?;
-    hash(exe)
+    for arm in [false, true].into_iter().filter(|arm| !arm || native) {
+        for w in ["micro", "cpu"] {
+            let exe = compile(lab, base, w, arm)?;
+            fs::copy(&exe, base.join(exe.file_name().unwrap()))?;
+        }
+    }
+    if native && game {
+        fs::copy(native_game(lab)?, base.join("openttd-arm64.exe"))?;
+    }
+    Ok(())
 }
-pub(crate) fn compile(lab: &Lab, base: &Path, name: &str) -> Result<PathBuf> {
+
+fn check_pe(lab: &Lab, exe: &Path, native: bool) -> Result<()> {
+    let arch = if native { "ARM64" } else { "AMD64" };
+    let headers = output(
+        Command::new(lab.repo.join(".toolchain/llvm-mingw/bin/llvm-readobj"))
+            .arg("--file-headers")
+            .arg(exe),
+    )?;
+    ensure!(
+        headers.contains(&format!("Machine: IMAGE_FILE_MACHINE_{arch} ")),
+        "expected {arch} PE: {}",
+        exe.display()
+    );
+    Ok(())
+}
+
+pub(crate) fn native_game(lab: &Lab) -> Result<PathBuf> {
+    let exe = lab.root.join(".cache/workloads/openttd-arm64/openttd.exe");
+    if !exe.exists() {
+        output(Command::new("bash").arg("scripts/fetch-openttd-arm64.sh"))?;
+    }
+    ensure!(hash(&exe)? == OTTD_ARM, "ARM64 OpenTTD mismatch");
+    check_pe(lab, &exe, true)?;
+    Ok(exe)
+}
+
+pub(crate) fn compile(lab: &Lab, base: &Path, w: &str, native: bool) -> Result<PathBuf> {
+    let name = if w == "cpu" {
+        "bench_suite"
+    } else {
+        "microbench"
+    };
+    let arch = if native { "aarch64" } else { "x86_64" };
+    let compiler = lab.repo.join(format!(
+        ".toolchain/llvm-mingw/bin/{arch}-w64-mingw32-clang"
+    ));
+    ensure!(
+        output(Command::new(&compiler).arg("--version"))?
+            .lines()
+            .next()
+            == Some(&lab.build.compiler),
+        "compiler version mismatch"
+    );
     let work = lab.root.join(".cache/workloads");
     fs::create_dir_all(&work)?;
-    let exe = work.join(format!("{name}.exe"));
-    let stamp = work.join(format!("{name}.stamp"));
+    let exe = work.join(workload_file(if native { "native" } else { "hex" }, w));
+    let stamp = exe.with_extension("stamp");
     let key = format!(
         "{} {} {}",
         lab.build.compiler,
@@ -134,28 +179,33 @@ pub(crate) fn compile(lab: &Lab, base: &Path, name: &str) -> Result<PathBuf> {
         digest(include_bytes!("runner.rs"))
     );
     if exe.is_file() && fs::read_to_string(&stamp).ok() == Some(format!("{key} {}", hash(&exe)?)) {
+        check_pe(lab, &exe, native)?;
         return Ok(exe);
     }
     output(
-        Command::new(
-            lab.repo
-                .join(".toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang"),
-        )
-        .env("TMPDIR", base)
-        .args([
-            "-O2",
-            "-nostdlib",
-            "-Wl,-e,entry,--no-insert-timestamp",
-            &format!("workloads/{name}.c"),
-            "-lkernel32",
-            "-o",
-        ])
-        .arg(&exe),
+        Command::new(compiler)
+            .env("TMPDIR", base)
+            .args([
+                "-O2",
+                "-nostdlib",
+                "-Wl,-e,entry,--no-insert-timestamp",
+                &format!("workloads/{name}.c"),
+                "-lkernel32",
+                "-o",
+            ])
+            .arg(&exe),
     )?;
+    check_pe(lab, &exe, native)?;
     fs::write(stamp, format!("{key} {}", hash(&exe)?))?;
     Ok(exe)
 }
-pub(crate) fn verify(log: &str, e: &str) -> Result<String> {
+pub(crate) fn verify(log: &str, e: &str, w: &str) -> Result<String> {
+    let expected = match w {
+        "micro" => "microbench.exe",
+        "cpu" => "bench_suite.exe",
+        _ => "openttd.exe",
+    };
+    let mut loaded = false;
     let mut seen = std::collections::BTreeSet::new();
     for line in log
         .lines()
@@ -166,14 +216,24 @@ pub(crate) fn verify(log: &str, e: &str) -> Result<String> {
             .split('"')
             .nth(1)
             .and_then(|s| s.rsplit(['\\', '/']).next())
-            && (name == "hex.dll"
+        {
+            loaded |= name == expected;
+            if name == "hex.dll"
                 || name.contains("arm64ec")
                 || name.contains("box64")
                 || name.contains("fex.dll")
-                || name == "xtajit64.dll")
-        {
-            seen.insert(name.to_owned());
+                || name == "xtajit64.dll"
+            {
+                seen.insert(name.to_owned());
+            }
         }
+    }
+    if e == "native" {
+        ensure!(
+            loaded && seen.is_empty(),
+            "expected {expected} without translation, saw {seen:?}"
+        );
+        return Ok(NATIVE.into());
     }
     ensure!(
         seen.len() == 1 && seen.contains(dll(e)),
@@ -197,7 +257,7 @@ struct Lane<'a> {
     base: &'a Path,
     dir: PathBuf,
     e: &'a str,
-    sha: &'a str,
+    sha: Option<&'a str>,
     timeout: u32,
 }
 impl Lane<'_> {
@@ -211,23 +271,29 @@ impl Lane<'_> {
         for sub in ["home", "tmp", "prefix/drive_c/windows/system32"] {
             fs::create_dir_all(self.dir.join(sub))?;
         }
-        fs::copy(
-            self.base.join(dll(self.e)),
-            self.drive().join("windows/system32").join(dll(self.e)),
-        )?;
-        fs::copy(
-            self.base.join("microbench.exe"),
-            self.drive().join("microbench.exe"),
-        )?;
-        fs::copy(
-            self.base.join("bench_suite.exe"),
-            self.drive().join("bench_suite.exe"),
-        )?;
+        if self.e != "native" {
+            fs::copy(
+                self.base.join(dll(self.e)),
+                self.drive().join("windows/system32").join(dll(self.e)),
+            )?;
+        }
+        for w in ["micro", "cpu"] {
+            fs::copy(
+                self.base.join(workload_file(self.e, w)),
+                self.drive().join(workload_file("hex", w)),
+            )?;
+        }
         if ttd {
             copy_tree(
                 &self.lab.repo.join(".cache/openttd"),
                 &self.drive().join("ttd"),
             )?;
+            if self.e == "native" {
+                fs::copy(
+                    self.base.join("openttd-arm64.exe"),
+                    self.drive().join("ttd/openttd.exe"),
+                )?;
+            }
             if self.base.join("busy-network.sav").exists() {
                 fs::copy(
                     self.base.join("busy-network.sav"),
@@ -295,10 +361,25 @@ impl Lane<'_> {
             }
         }
         ensure!(hash(exe)? == exe_sha, "workload hash mismatch");
-        let installed = drive.join("windows/system32").join(dll(self.e));
-        ensure!(hash(&installed)? == self.sha, "emulator hash mismatch");
+        let check_dll = || -> Result<()> {
+            if self.e != "native" {
+                let installed = drive.join("windows/system32").join(dll(self.e));
+                ensure!(
+                    hash(installed)? == self.sha.context("missing emulator")?,
+                    "emulator hash mismatch"
+                );
+            }
+            Ok(())
+        };
+        check_dll()?;
         let out = self.dir.join("stdout");
-        let err = self.dir.join(if probe { "probe.log" } else { "stderr" });
+        let err = self.dir.join(if probe && self.e != "native" {
+            "probe.log".into()
+        } else if probe {
+            format!("probe-{workload}-{}.log", s.ticks.unwrap_or_default())
+        } else {
+            "stderr".into()
+        });
         let mut c = Command::new("timeout");
         c.env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -312,7 +393,6 @@ impl Lane<'_> {
                 "WINEDLLOVERRIDES",
                 "mscoree,mshtml,winemenubuilder.exe,winedbg.exe=",
             )
-            .env("HODLL64", dll(self.e))
             .env("WINEDEBUG", if probe { "+loaddll" } else { "-all" })
             .args([
                 "--kill-after=5",
@@ -331,6 +411,9 @@ impl Lane<'_> {
             .arg(self.dir.join("tmp"))
             .args(["/tmp", "--dev", "/dev", "--proc", "/proc", "--chdir"])
             .arg(&drive);
+        if self.e != "native" {
+            c.env("HODLL64", dll(self.e));
+        }
         // The sandbox clears the parent environment. Forward only RUNE's
         // explicit controls and check the DLL's effective settings below.
         const SETTINGS: [(&str, &str); 12] = [
@@ -434,10 +517,7 @@ impl Lane<'_> {
             s.user_s + s.sys_s > 0. && s.peak_rss_kib > 0,
             "missing child resource measurements"
         );
-        ensure!(
-            hash(installed)? == self.sha,
-            "emulator changed during execution"
-        );
+        check_dll()?;
         for (key, value) in expected {
             ensure!(
                 s.hex_counters.get(key) == Some(&value),
@@ -451,7 +531,8 @@ impl Lane<'_> {
             );
         }
         if probe {
-            verify(&log, self.e)?;
+            verify(&log, self.e, workload)?;
+            s.load_trace_sha256 = Some(digest(log.as_bytes()));
         }
         if let Some(t) = s.ticks {
             let bytes = fs::read(save_path).context("missing exit.sav")?;
@@ -480,7 +561,7 @@ impl Lane<'_> {
             s.checksum = Some(fs::read_to_string(out)?.trim().into());
             ensure!(
                 s.checksum.as_deref() == Some(if cpu { CPU_SUM } else { CHECKSUM }),
-                "micro checksum mismatch"
+                "{workload} checksum mismatch"
             );
         }
         Ok(())
@@ -509,35 +590,47 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
         .root
         .join(format!(".cache/runs/{}-{}", r.label, std::process::id()));
     fs::create_dir_all(&base)?;
-    let micro = prepare(&lab, &base)?;
+    prepare(&lab, &base, r.engines.contains(&Engine::Native), true)?;
+    let names = r.engine_names();
+    let micro = |e: &str| hash(base.join(workload_file(e, "micro")));
     let has = |w: &str| r.suite.iter().any(|s| s == "full" || s == w);
     let mut engines = BTreeMap::new();
-    for e in &r.engines {
+    for e in &names {
         let mut sha = None;
         let probe = (|| -> Result<()> {
-            let (src, h) = lab.engine(e)?;
-            sha = Some(h.clone());
-            fs::copy(src, base.join(dll(e)))?;
+            if e != "native" {
+                let (src, h) = lab.engine(e)?;
+                sha = Some(h);
+                fs::copy(src, base.join(dll(e)))?;
+            }
             let lane = Lane {
                 lab: &lab,
                 base: &base,
                 dir: base.join(e),
                 e,
-                sha: &h,
+                sha: sha.as_deref(),
                 timeout: r.timeout,
             };
             lane.init(has("openttd"))?;
-            lane.measure(&mut Sample::default(), true, &micro, "micro")?;
+            lane.measure(&mut Sample::default(), true, &micro(e)?, "micro")?;
+            if e == "native" && has("openttd") {
+                lane.measure(
+                    &mut Sample {
+                        ticks: Some(10),
+                        ..Default::default()
+                    },
+                    true,
+                    OTTD_ARM,
+                    "openttd",
+                )?;
+            }
             Ok(())
         })()
         .err()
         .map(|err| format!("probe {err:#}"));
         match &probe {
             Some(reason) => eprintln!("{e} FAIL · {reason}"),
-            None => eprintln!(
-                "{e} probe PASS · SHA-256 {}",
-                sha.as_deref().unwrap_or_default()
-            ),
+            None => eprintln!("{e} probe PASS · {}", sha.as_deref().unwrap_or(NATIVE)),
         }
         engines.insert(e.clone(), (sha, probe));
     }
@@ -555,7 +648,7 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
             r.iterations
         };
         for iteration in 1..=n {
-            let mut order = r.engines.clone();
+            let mut order = names.clone();
             shuffle(&mut order, &mut state);
             for (position, e) in order.iter().enumerate() {
                 let (sha, error) = &engines[e];
@@ -574,21 +667,21 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
                         dll_sha256: sha.clone(),
                         workload: w.into(),
                         exe_sha256: if w == "micro" {
-                            micro.clone()
+                            micro(e)?
                         } else {
-                            OTTD.into()
+                            openttd_hash(e).into()
                         },
                         iteration,
                         position,
                         seed: r.seed,
                         cache: cache.into(),
-                        probe: error.is_none().then(|| dll(e).into()),
+                        probe: error.is_none().then(|| probe_name(e).into()),
                         samples: vec![],
                         startup_s: None,
                         ticks_per_s: None,
                         failure: error.clone(),
                     };
-                    if let (Some(sha), None) = (sha, error) {
+                    if error.is_none() {
                         let lane = Lane {
                             lab: &lab,
                             base: &base,
@@ -598,7 +691,7 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
                                 base.join(e)
                             },
                             e,
-                            sha,
+                            sha: sha.as_deref(),
                             timeout: r.timeout,
                         };
                         for ticks in if w == "micro" {
@@ -667,13 +760,29 @@ impl Host {
             .join(format!(".cache/runs/{}-{}", r.label, std::process::id()));
         fs::create_dir_all(&base)?;
         let mut hashes = BTreeMap::new();
-        hashes.insert("micro".into(), prepare(&lab, &base)?);
-        hashes.insert("cpu".into(), hash(base.join("bench_suite.exe"))?);
+        let native = r.engines.contains(&Engine::Native);
+        let game = experiment::workloads(r)
+            .iter()
+            .any(|w| w.starts_with("openttd-"));
+        prepare(&lab, &base, native, game)?;
+        for e in ["hex", "native"]
+            .into_iter()
+            .filter(|e| *e != "native" || native)
+        {
+            for w in ["micro", "cpu"] {
+                let file = workload_file(e, w);
+                hashes.insert(file.into(), hash(base.join(file))?);
+            }
+            hashes.insert(workload_file(e, "openttd").into(), openttd_hash(e).into());
+        }
         fs::copy(
             "fixtures/openttd/busy-network.sav",
             base.join("busy-network.sav"),
         )?;
-        for e in &r.engines {
+        for e in &r.engine_names() {
+            if e == "native" {
+                continue;
+            }
             match lab.engine(e) {
                 Ok((p, h)) => {
                     fs::copy(p, base.join(dll(e)))?;
@@ -701,7 +810,7 @@ impl experiment::Backend for Host {
         s: &mut Sample,
         probe: bool,
     ) -> Result<()> {
-        let sha = self.hashes.get(e).context("missing emulator")?;
+        let sha = self.hashes.get(e).map(String::as_str);
         let lane = Lane {
             lab: &self.lab,
             base: &self.base,
@@ -710,10 +819,14 @@ impl experiment::Backend for Host {
             sha,
             timeout: r.timeout,
         };
-        if probe || cache == "cold" {
-            lane.init(true)?;
+        if (probe && w == "micro") || cache == "cold" {
+            lane.init(
+                experiment::workloads(r)
+                    .iter()
+                    .any(|w| w.starts_with("openttd-")),
+            )?;
         }
-        lane.measure(s, probe, self.hashes.get(w).map_or(OTTD, String::as_str), w)
+        lane.measure(s, probe, self.hashes[workload_file(e, w)].as_str(), w)
     }
 }
 
@@ -725,13 +838,48 @@ mod tests {
     fn load_probe_requires_exact_candidate_and_no_competitor() {
         let hex = r#"0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00: native"#;
         let fex = r#"0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\libarm64ecfex.dll" at 00: builtin"#;
-        assert_eq!(verify(hex, "hex").unwrap(), "hex.dll");
-        assert!(verify(fex, "hex").is_err());
-        assert!(verify(&format!("{hex}\n{fex}"), "fex").is_err());
-        assert!(verify("could not load hex.dll", "hex").is_err());
-        assert!(verify(&hex.replace("hex.dll", "nothex.dll"), "hex").is_err());
+        assert_eq!(verify(hex, "hex", "micro").unwrap(), "hex.dll");
+        assert!(verify(fex, "hex", "micro").is_err());
+        assert!(verify(&format!("{hex}\n{fex}"), "fex", "micro").is_err());
+        assert!(verify("could not load hex.dll", "hex", "micro").is_err());
+        assert!(verify(&hex.replace("hex.dll", "nothex.dll"), "hex", "micro").is_err());
     }
 
+    #[test]
+    fn native_requires_actual_workload_and_no_translator() {
+        let trace = |name: &str| {
+            format!(r#"0024:trace:loaddll:build_module Loaded L"C:\\{name}" at 0000: native"#)
+        };
+        let good = trace("microbench.exe");
+        assert_eq!(verify(&good, "native", "micro").unwrap(), NATIVE);
+        assert!(verify("", "native", "micro").is_err());
+        assert!(verify(&good, "native", "cpu").is_err());
+        for dll in [
+            "HEX.DLL",
+            "libarm64ecfex.dll",
+            "libarm64ecbox64.dll",
+            "box64ec.dll",
+            "xtajit64.dll",
+        ] {
+            assert!(
+                verify(&format!("{good}\n{}", trace(dll)), "native", "micro").is_err(),
+                "{dll}"
+            );
+        }
+    }
+    #[test]
+    fn native_is_first_class_and_default() {
+        for args in [
+            vec!["tw", "run"],
+            vec!["tw", "run", "--engines", "native,hex,fex,box64ec"],
+        ] {
+            let Action::Run(run) = Cli::try_parse_from(args).unwrap().command else {
+                panic!()
+            };
+            assert_eq!(run.engines[0], Engine::Native);
+            assert_eq!(run.engine_names(), ENGINES);
+        }
+    }
     #[test]
     fn seeded_order_repeats_and_varies() {
         fn seq(mut seed: u64) -> Vec<Vec<String>> {

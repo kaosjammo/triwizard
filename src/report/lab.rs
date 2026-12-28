@@ -15,22 +15,69 @@ b{color:#7ae5cb}strong{color:#ffbc77}svg{display:block;width:100%}text{font:13px
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:8px;border-bottom:1px solid #30455a}
 .scroll{overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}
 </style></head><body><main><b>TRIWIZARD / ANDROID LAB</b><h1>Translation on ARM64</h1>
-<p>Each panel uses one device, execution mode and run. FEX sets the 100% reference. Rates use verified launches only. A non-positive paired time difference leaves gameplay unresolved.</p>"#;
+<p>Each panel uses one device, execution mode and run. Native ARM64 and FEX each provide a 100% reference. Higher is faster and scores can exceed 100%. Rates use verified launches only. A non-positive paired time difference leaves gameplay unresolved.</p>
+<details open><summary>Methodology and build differences</summary>
+<p>Hangover Wine 12.0-rc3 runs both Windows ABIs. Native ARM64 (native-arm64-wine) runs Windows ARM64 code directly in Wine. Untimed +loaddll probes must show the selected executable and zero x86-64 translator DLLs. Under QEMU the host still emulates ARM64. HEX (v2 by default), FEX and Box64EC run Windows x86-64 code.</p>
+<p>Both CPU builds use the same C source and LLVM-MinGW -O2, targeting aarch64-w64-mingw32-clang (NEON) and x86_64-w64-mingw32-clang (SSE2). OpenTTD 16.0 uses the official MSVC Windows ARM64 and x64 releases (RelWithDebInfo) with shared game data, OpenGFX and busy-network.sav. The entire exit save must match at each endpoint. Compiler output and ABI can affect the comparison.</p>
+<p>For times, divide reference seconds by contestant seconds. For rates, divide contestant ticks/s by reference ticks/s. Gameplay uses (N − 20) divided by the median paired time difference. Missing or failed references remain unscored. Native probes also exercise each selected workload and endpoint. Their times are excluded, though they can warm caches.</p></details>"#;
 
+fn valid_native(t: &Trial) -> bool {
+    let r = &t.row;
+    let hash_ok = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
+    let traced = |s: &Sample| {
+        s.failure.is_none()
+            && s.exit_code == Some(0)
+            && s.load_trace_sha256.as_deref().is_some_and(hash_ok)
+    };
+    if t.runtime.as_deref() != Some(NATIVE)
+        || !traced(&t.probe_sample)
+        || !hash_ok(&r.exe_sha256)
+        || !hash_ok(comparison_exe(t))
+        || comparison_exe(t) == r.exe_sha256
+    {
+        return false;
+    }
+    let extra = &t.workload_probes;
+    match r.workload.as_str() {
+        "micro" => extra.is_empty(),
+        "cpu" => {
+            matches!(extra.as_slice(), [s] if traced(s) && s.checksum.as_deref() == Some(CPU_SUM) && s.ticks.is_none())
+        }
+        _ => {
+            comparison_exe(t) == OTTD
+                && extra.len()
+                    == if r.workload == "openttd-gameplay" {
+                        2
+                    } else {
+                        1
+                    }
+                && extra.iter().zip(&r.samples).all(|(s, timed)| {
+                    traced(s)
+                        && s.ticks == timed.ticks
+                        && s.ticks.is_some_and(|n| save::check_busy(s, n).is_ok())
+                })
+        }
+    }
+}
+
+// Native rows carry the digest of their paired x64 build. An unrelated
+// executable, device, execution mode or tick endpoint cannot supply a reference.
+fn comparison_exe(t: &Trial) -> &str {
+    if t.row.engine == "native" {
+        t.x64_exe_sha256.as_deref().unwrap_or_default()
+    } else {
+        &t.row.exe_sha256
+    }
+}
 fn valid_trial(t: &Trial) -> bool {
     let r = &t.row;
-    let base = r.engine.split('-').next().unwrap();
-    if !ENGINES.contains(&base)
+    if !valid_engine(r)
         || r.failure.is_some()
         || t.probe_sample.failure.is_some()
-        || r.probe.as_deref() != Some(dll(base))
         || t.probe_sample.checksum.as_deref() != Some(CHECKSUM)
         || t.probe_sample.exit_code != Some(0)
         || t.fixture_sha256 != save::BUSY
-        || !r
-            .dll_sha256
-            .as_ref()
-            .is_some_and(|h| recognised_engine(base, h))
+        || (r.engine == "native" && !valid_native(t))
         || r.samples.is_empty()
         || r.samples
             .iter()
@@ -51,7 +98,7 @@ fn valid_trial(t: &Trial) -> bool {
         }
         name => {
             let ticks: Vec<_> = r.samples.iter().filter_map(|s| s.ticks).collect();
-            r.exe_sha256 == OTTD
+            r.exe_sha256 == openttd_hash(&r.engine)
                 && ticks.len() == r.samples.len()
                 && match name {
                     "openttd-startup" => ticks == [10],
@@ -88,7 +135,9 @@ fn bars(title: &str, rows: &[(String, Option<f64>)], missing: &str) -> String {
         rows.len() * 32 + 12
     );
     for (i, (name, v)) in rows.iter().enumerate() {
-        let colour = if name == "fex" {
+        let colour = if name == "native" {
+            "#ff92ad"
+        } else if name == "fex" {
             "#82b6ff"
         } else if name == "box64ec" {
             "#ffc072"
@@ -97,9 +146,15 @@ fn bars(title: &str, rows: &[(String, Option<f64>)], missing: &str) -> String {
         };
         let y = 25 + 32 * i;
         let label = v
-            .map(|v| format!("{v:.2}"))
+            .map(|v| {
+                if title.starts_with('%') {
+                    pct(Some(v))
+                } else {
+                    format!("{v:.2}")
+                }
+            })
             .unwrap_or_else(|| missing.into());
-        write!(out,r#"<text x="0" y="{y}">{}</text><rect x="167" y="{}" height="12" width="{:.1}" rx="3" fill="{colour}"/><text text-anchor="end" x="478" y="{y}">{label}</text>"#,esc(name),y-11,v.unwrap_or_default()/max*218.).unwrap();
+        write!(out,r#"<text x="0" y="{y}">{}</text><rect x="167" y="{}" height="12" width="{:.1}" rx="3" fill="{colour}"/><text text-anchor="end" x="478" y="{y}">{label}</text>"#,esc(engine_label(name)),y-11,v.unwrap_or_default()/max*218.).unwrap();
     }
     out.push_str("</svg></article>");
     out
@@ -207,6 +262,45 @@ fn sustained(out: &mut String, t: &Trial) {
     out.push_str("</div>");
 }
 
+fn metric(ts: &[&Trial]) -> Option<f64> {
+    let w = ts.first()?.row.workload.as_str();
+    if !ts.iter().all(|t| {
+        valid_trial(t)
+            && t.row.exe_sha256 == ts[0].row.exe_sha256
+            && t.row.dll_sha256 == ts[0].row.dll_sha256
+    }) {
+        return None;
+    }
+    if w == "openttd-gameplay" {
+        let delta = stats::median(
+            ts.iter()
+                .map(|t| t.row.samples[1].wall_s - t.row.samples[0].wall_s)
+                .collect(),
+        )?;
+        let n = ts[0].row.samples[1].ticks?;
+        return (delta > 0.).then_some((n - 20) as f64 / delta);
+    }
+    stats::median(ts.iter().filter_map(|t| value(t)).collect())
+}
+
+fn engine_label(e: &str) -> &str {
+    match e {
+        "native" => "Native ARM64",
+        "hex" => "hex-v2",
+        _ => e,
+    }
+}
+fn ratio(value: Option<f64>, reference: Option<f64>, rate: bool) -> Option<f64> {
+    let (v, r) = value.zip(reference)?;
+    if v <= 0. || r <= 0. {
+        return None;
+    }
+    Some(if rate { 100. * v / r } else { 100. * r / v })
+}
+fn diagnostic(t: &Trial) -> bool {
+    let e = &t.row.engine;
+    t.diagnostic || e.contains("diag") || e.ends_with("-profile") || e.ends_with("-hot")
+}
 fn group(out: &mut String, w: &str, cache: &str, rows: &[&Trial]) {
     let mut engines: BTreeMap<&str, Vec<&Trial>> = BTreeMap::new();
     for t in rows {
@@ -220,39 +314,30 @@ fn group(out: &mut String, w: &str, cache: &str, rows: &[&Trial]) {
         _ => ("Microbenchmark", "s", false),
     };
     write!(out, "<h3>{label} · {} prefix</h3>", esc(cache)).unwrap();
-    let metric = |ts: &[&Trial]| {
-        if !ts.iter().all(|t| valid_trial(t)) {
+    let reference = |e: &str| {
+        let ts = engines.get(e)?;
+        if ts.iter().any(|t| diagnostic(t)) {
             return None;
         }
-        if w == "openttd-gameplay" {
-            let delta = stats::median(
-                ts.iter()
-                    .map(|t| t.row.samples[1].wall_s - t.row.samples[0].wall_s)
-                    .collect(),
-            )?;
-            let n = ts[0].row.samples[1].ticks?;
-            return (delta > 0.).then_some((n - 20) as f64 / delta);
-        }
-        stats::median(ts.iter().filter_map(|t| value(t)).collect())
+        metric(ts)
     };
-    let reference = engines.get("fex").and_then(|ts| metric(ts));
+    let native = reference("native");
+    let fex = reference("fex");
+    let mut native_speed = vec![];
     let (mut speed, mut pss, mut rss, mut power) = (vec![], vec![], vec![], vec![]);
     let mut table = format!(
-        "<div class='scroll'><table><thead><tr><th>Engine</th><th>Verified</th><th>Median {unit}</th><th>Peak private dirty MiB</th><th>mWh / launch</th></tr></thead><tbody>"
+        "<div class='scroll'><table><thead><tr><th>Engine</th><th>Verified</th><th>Median {unit}</th><th>% of Native ARM64</th><th>% of FEX</th><th>Peak private dirty MiB</th><th>mWh / launch</th></tr></thead><tbody>"
     );
     for (e, ts) in engines {
         let ok = ts.iter().filter(|t| valid_trial(t)).count();
         let v = metric(&ts);
-        let diagnostic = ts[0].diagnostic
-            || e.contains("diag")
-            || e.ends_with("-profile")
-            || e.ends_with("-hot");
+        let diagnostic = ts.iter().any(|t| diagnostic(t));
+        let ranked = v.filter(|_| !diagnostic);
+        let n = ratio(ranked, native, rate);
+        let f = ratio(ranked, fex, rate);
         if !diagnostic {
-            speed.push((
-                e.into(),
-                v.zip(reference)
-                    .map(|(x, f)| if rate { 100. * x / f } else { 100. * f / x }),
-            ));
+            native_speed.push((e.into(), n));
+            speed.push((e.into(), f));
         }
         let samples: Vec<_> = ts
             .iter()
@@ -291,20 +376,19 @@ fn group(out: &mut String, w: &str, cache: &str, rows: &[&Trial]) {
         };
         write!(
             table,
-            "<tr><td>{}{suffix}</td><td>{ok}/{}</td><td>{}</td><td>{}</td><td>{battery}</td></tr>",
-            esc(e),
+            "<tr><td>{}{suffix}</td><td>{ok}/{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{battery}</td></tr>",
+            esc(engine_label(e)),
             ts.len(),
             display(v),
+            pct(n),
+            pct(f),
             display(peak(|m| m.private_dirty_kib))
         )
         .unwrap();
     }
     out.push_str("<div class='grid'>");
-    out.push_str(&bars(
-        "Relative throughput · FEX = 100%",
-        &speed,
-        "unscored",
-    ));
+    out.push_str(&bars("% of Native ARM64", &native_speed, "unscored"));
+    out.push_str(&bars("% of FEX", &speed, "unscored"));
     if rows[0].hardware.is_object() {
         out.push_str(&bars("Process tree · peak PSS MiB", &pss, "N/A"));
         out.push_str(&bars("Process tree · peak RSS MiB", &rss, "N/A"));
@@ -342,21 +426,30 @@ pub fn render(trials: &[Trial]) -> Result<String> {
             &r.label,
             &t.exec_mode,
             t.hardware["manifest"].as_str(),
-            &r.build.wine_sha256,
-            &r.build.config_sha256,
+            &r.build,
         );
         panels.entry(key).or_insert_with(Vec::new).push(t);
     }
     let mut out = HEAD.to_string();
-    for ((mode, host, run, exec, _, _, _), ts) in panels {
+    for ((mode, host, run, exec, _, build), ts) in panels {
         let h = &ts[0].hardware;
         write!(
             out,
-            "<section><b>{} · {}</b><h2>{} · {}</h2>",
-            esc(mode),
-            esc(exec),
+            "<section><b>{}</b><h2>{} · {}</h2>",
+            if mode == exec {
+                esc(mode)
+            } else {
+                format!("{} · {}", esc(mode), esc(exec))
+            },
             esc(host),
             esc(run)
+        )
+        .unwrap();
+        write!(
+            out,
+            "<p>{} · {}</p>",
+            esc(&build.wine),
+            esc(&build.compiler)
         )
         .unwrap();
         if mode == "diagnostic-qemu" {
@@ -380,7 +473,7 @@ pub fn render(trials: &[Trial]) -> Result<String> {
                 .entry((
                     &t.row.workload,
                     &t.row.cache,
-                    &t.row.exe_sha256,
+                    comparison_exe(t),
                     t.row.samples.last().and_then(|s| s.ticks),
                 ))
                 .or_insert_with(Vec::new)
@@ -398,10 +491,206 @@ pub fn render(trials: &[Trial]) -> Result<String> {
     Ok(out)
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord, Clone)]
+struct ComparisonKey<'a> {
+    host: &'a str,
+    mode: &'a str,
+    workload: &'a str,
+    cache: &'a str,
+    ticks: Option<u64>,
+    engine: &'a str,
+}
+
+type Groups<'a> = BTreeMap<ComparisonKey<'a>, Vec<&'a Trial>>;
+
+fn comparison_groups(rows: &[Trial]) -> Result<Groups<'_>> {
+    let mut groups = Groups::new();
+    let mut hosts = BTreeMap::new();
+    let mut binaries = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let first = rows.first().context("empty run")?;
+    for t in rows {
+        let r = &t.row;
+        ensure!(
+            r.schema == 2
+                && r.label == first.row.label
+                && r.seed == first.row.seed
+                && matches!(r.build.mode.as_str(), "diagnostic-qemu" | "native-arm64")
+                && (r.build.mode == "diagnostic-qemu") == r.build.qemu_sha256.is_some(),
+            "inconsistent run or environment"
+        );
+        let env = (&r.build, t.hardware["manifest"].as_str());
+        ensure!(
+            *hosts.entry(&r.build.host).or_insert(env) == env,
+            "deployment changed within run"
+        );
+        let key = ComparisonKey {
+            host: &r.build.host,
+            mode: &t.exec_mode,
+            workload: &r.workload,
+            cache: &r.cache,
+            ticks: t.row.samples.last().and_then(|s| s.ticks),
+            engine: &r.engine,
+        };
+        let exe = comparison_exe(t);
+        ensure!(
+            *binaries.entry((key.host, key.workload)).or_insert(exe) == exe,
+            "workload changed within run"
+        );
+        ensure!(
+            seen.insert((key.clone(), r.iteration)),
+            "duplicate iteration"
+        );
+        let group = groups.entry(key).or_default();
+        if let Some(other) = group.first() {
+            ensure!(
+                other.row.exe_sha256 == r.exe_sha256 && other.row.dll_sha256 == r.dll_sha256,
+                "binary changed within run"
+            );
+        }
+        group.push(t);
+    }
+    Ok(groups)
+}
+
+pub fn compare(before: &[Trial], after: &[Trial]) -> Result<()> {
+    let a = comparison_groups(before)?;
+    let b = comparison_groups(after)?;
+    ensure!(
+        a.keys().all(|k| b.contains_key(k)),
+        "candidate missing a group or changed host, mode or endpoint"
+    );
+    for (k, old) in &a {
+        let x = &old[0].row;
+        let y = &b[k][0].row;
+        let mut build = x.build.clone();
+        build.hex_git.clone_from(&y.build.hex_git);
+        ensure!(
+            build == y.build
+                && x.exe_sha256 == y.exe_sha256
+                && comparison_exe(old[0]) == comparison_exe(b[k][0])
+                && (k.engine.starts_with("hex") || x.dll_sha256 == y.dll_sha256),
+            "different environment, workload or reference"
+        );
+    }
+    println!(
+        "{} → {} · lower seconds or higher ticks/s is faster · percentages use candidate references",
+        before[0].row.label, after[0].row.label
+    );
+    println!(
+        "Host / mode / workload / cache / endpoint / engine | Before | After | Change | % of Native ARM64 | % of FEX | Integrity"
+    );
+    let mut ok = true;
+    for (k, rows) in &b {
+        let rate = matches!(k.workload, "openttd-gameplay" | "openttd-sustained");
+        let x = a.get(k).and_then(|ts| metric(ts));
+        let y = metric(rows);
+        let reference = |engine: &'static str| {
+            let ts = b.get(&ComparisonKey {
+                engine,
+                ..k.clone()
+            })?;
+            if rows.iter().chain(ts).any(|t| diagnostic(t)) {
+                return None;
+            }
+            ratio(y, metric(ts), rate)
+        };
+        let delta = x
+            .zip(y)
+            .map(|(x, y)| format!("{:+.2}%", (y / x - 1.) * 100.))
+            .unwrap_or_else(|| "—".into());
+        let passed = rows.iter().all(|t| valid_trial(t));
+        ok &= passed;
+        println!(
+            "{} / {} / {} / {} / {} / {} | {} | {} {} | {} | {} | {} | {}",
+            k.host,
+            k.mode,
+            k.workload,
+            k.cache,
+            k.ticks.map_or_else(|| "—".into(), |n| n.to_string()),
+            engine_label(k.engine),
+            display(x),
+            display(y),
+            if rate { "ticks/s" } else { "s" },
+            delta,
+            pct(reference("native")),
+            pct(reference("fex")),
+            if !passed {
+                "FAIL"
+            } else if y.is_none() {
+                "unresolved"
+            } else {
+                "PASS"
+            }
+        );
+    }
+    ensure!(ok, "failed candidate groups");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn four_engine_replay_and_native_load_evidence() {
+        let raw = fs::read_to_string("results/lab-native-qemu.jsonl").unwrap();
+        let mut trials = parse_trials(&raw).unwrap();
+        assert_eq!(trials.len(), 16);
+        assert!(trials.iter().all(valid_trial));
+        let groups = comparison_groups(&trials).unwrap();
+        assert_eq!(groups.len(), 16);
+        for w in ["micro", "cpu", "openttd-startup", "openttd-gameplay"] {
+            let rows: Vec<_> = trials.iter().filter(|t| t.row.workload == w).collect();
+            for e in ENGINES {
+                assert!(rows.iter().any(|t| t.row.engine == e));
+            }
+            let native = rows.iter().find(|t| t.row.engine == "native").unwrap();
+            assert!(
+                rows.iter()
+                    .all(|t| comparison_exe(t) == comparison_exe(native))
+            );
+            let probes = if w == "micro" {
+                std::slice::from_ref(&native.probe_sample)
+            } else {
+                &native.workload_probes
+            };
+            for s in probes {
+                let log = fs::read_to_string(format!(
+                    "results/lab-native-probes/probe-{w}-{}.log",
+                    s.ticks.unwrap_or(0)
+                ))
+                .unwrap();
+                assert_eq!(s.load_trace_sha256, Some(digest(log.as_bytes())));
+                assert_eq!(runner::verify(&log, "native", w).unwrap(), NATIVE);
+            }
+        }
+        compare(&trials, &trials).unwrap();
+        let html = render(&trials).unwrap();
+        for col in ["% of Native ARM64", "% of FEX"] {
+            assert_eq!(html.matches(&format!("<th>{col}</th>")).count(), 4);
+            assert_eq!(html.matches(&format!("aria-label=\"{col}\"")).count(), 4);
+        }
+        let native = trials
+            .iter_mut()
+            .find(|t| t.row.engine == "native" && t.row.workload == "cpu")
+            .unwrap();
+        native.workload_probes.clear();
+        assert!(!valid_trial(native));
+        assert!(compare(&trials, &trials).is_err());
+    }
+    #[test]
+    fn native_ratios_are_uncapped_in_both_directions() {
+        assert_eq!(ratio(Some(2.), Some(3.), false), Some(150.));
+        assert_eq!(ratio(Some(3.), Some(2.), true), Some(150.));
+        assert_eq!(ratio(Some(2.), None, false), None);
+        let chart = bars(
+            "% of Native ARM64",
+            &[("native".into(), Some(100.)), ("hex".into(), Some(150.))],
+            "unscored",
+        );
+        assert!(chart.contains("150.0%</text>") && chart.contains("width=\"218.0\""));
+    }
     #[test]
     fn sustained_windows_use_elapsed_time() {
         let mut points = vec![

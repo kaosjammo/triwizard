@@ -39,6 +39,7 @@ fn status(g: Option<&Group>) -> String {
 }
 fn name(e: &str) -> &str {
     match e {
+        "native" => "Native ARM64",
         "hex" => "HEX",
         "fex" => "FEX",
         _ => "Box64EC",
@@ -75,12 +76,13 @@ pub fn summary(path: &str) -> Result<()> {
             })
             .unwrap_or_else(|| "unscored".into());
         println!(
-            "{:<19} {:<5} {:<8} {:<12} {:<36} FEX=100 {}",
+            "{:<19} {:<5} {:<8} {:<12} {:<36} % of Native ARM64 {} · % of FEX {}",
             title(&k.workload),
             k.cache,
             name(&k.engine),
             status(Some(g)),
             span,
+            pct(d.relative(k, "native")),
             pct(d.score(k))
         );
     }
@@ -96,8 +98,8 @@ fn comparison(a: &Dataset, b: &Dataset) -> Result<String> {
     );
     writeln!(
         out,
-        "{:<20} {:<6} {:<9} {:>9} {:>9} {:>12} {:>10}  Integrity before → after",
-        "Workload", "Cache", "Engine", "Before", "After", "Change", "FEX=100"
+        "{:<20} {:<6} {:<9} {:>9} {:>9} {:>12} {:>18} {:>10}  Integrity before → after",
+        "Workload", "Cache", "Engine", "Before", "After", "Change", "% of Native ARM64", "% of FEX"
     )?;
     for key in a
         .groups
@@ -111,13 +113,14 @@ fn comparison(a: &Dataset, b: &Dataset) -> Result<String> {
         let after = y.and_then(Group::score_time);
         writeln!(
             out,
-            "{:<20} {:<6} {:<9} {:>9} {:>9} {:>12} {:>10}  {} → {}",
+            "{:<20} {:<6} {:<9} {:>9} {:>9} {:>12} {:>18} {:>10}  {} → {}",
             title(&key.workload),
             key.cache,
             name(&key.engine),
             display(before),
             display(after),
             change(before, after),
+            pct(b.relative(key, "native")),
             pct(b.score(key)),
             status(x),
             status(y)
@@ -126,8 +129,13 @@ fn comparison(a: &Dataset, b: &Dataset) -> Result<String> {
     Ok(out)
 }
 pub fn compare(a: &str, b: &str) -> Result<()> {
-    let a = Dataset::read(a)?;
-    let b = Dataset::read(b)?;
+    let a = read_results(a)?;
+    let b = read_results(b)?;
+    if schema_two(&a)? || schema_two(&b)? {
+        return lab::compare(&parse_trials(&a)?, &parse_trials(&b)?);
+    }
+    let a = Dataset::parse(&a)?;
+    let b = Dataset::parse(&b)?;
     print!("{}", comparison(&a, &b)?);
     ensure!(
         b.groups.values().all(Group::passed) && a.groups.keys().all(|k| b.groups.contains_key(k)),
@@ -142,7 +150,7 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
-fn chart(d: &Dataset, w: &str, cache: &str) -> String {
+fn chart(d: &Dataset, w: &str, cache: &str, reference: &str) -> String {
     let mut data = vec![];
     for e in ENGINES {
         let k = Key {
@@ -150,13 +158,14 @@ fn chart(d: &Dataset, w: &str, cache: &str) -> String {
             cache: cache.into(),
             engine: e.into(),
         };
-        data.push((e, d.score(&k), d.groups.get(&k)));
+        data.push((e, d.relative(&k, reference), d.groups.get(&k)));
     }
+    let label = name(reference);
     let max = data.iter().filter_map(|v| v.1).fold(100., f64::max);
     let mut s = format!(
-        r#"<article><h3>{} <small>{cache}</small></h3><svg viewBox="0 0 480 166" role="img" aria-label="Relative speed against FEX"><line x1="{refx}" x2="{refx}" y1="4" y2="148" stroke="currentColor" opacity=".45" stroke-dasharray="3 4"/>"#,
+        r#"<article><h3>{} <small>{cache}</small></h3><svg viewBox="0 0 480 204" role="img" aria-label="% of {label}"><line x1="{refx}" x2="{refx}" y1="4" y2="194" stroke="currentColor" opacity=".45" stroke-dasharray="3 4"/>"#,
         title(w),
-        refx = 100. + 29000. / max
+        refx = 116. + 26800. / max
     );
     for (i, (e, v, g)) in data.iter().enumerate() {
         let y = 23 + i * 49;
@@ -167,9 +176,9 @@ fn chart(d: &Dataset, w: &str, cache: &str) -> String {
         } else {
             status(*g)
         };
-        write!(s,r#"<text x="0" y="{y}">{}</text><rect class="track" x="100" y="{}" width="290" height="12" rx="5"/><rect class="{e}" x="100" y="{}" width="{:.3}" height="12" rx="5"/><text x="478" y="{y}" text-anchor="end">{label}</text>"#,name(e),y-11,y-11,v.unwrap_or_default()*290./max).unwrap();
+        write!(s,r#"<text x="0" y="{y}">{}</text><rect class="track" x="116" y="{}" width="268" height="12" rx="5"/><rect class="{e}" x="116" y="{}" width="{:.3}" height="12" rx="5"/><text x="478" y="{y}" text-anchor="end">{label}</text>"#,name(e),y-11,y-11,v.unwrap_or_default()*268./max).unwrap();
     }
-    s.push_str("</svg><p>Relative speed · FEX = 100% · higher is faster</p></article>");
+    write!(s, "</svg><p>% of {label} · higher is faster</p></article>").unwrap();
     s
 }
 fn trend(data: &[&Dataset], key: &Key) -> String {
@@ -226,9 +235,11 @@ fn section(d: &Dataset) -> String {
         .map(|k| (&k.workload, &k.cache))
         .collect::<BTreeSet<_>>()
     {
-        s.push_str(&chart(d, w, c));
+        for reference in ["native", "fex"] {
+            s.push_str(&chart(d, w, c, reference));
+        }
     }
-    s.push_str("</div><h3>Performance &amp; integrity</h3><div class='scroll'><table><thead><tr><th>Workload</th><th>Cache</th><th>Engine</th><th>Correctness</th><th>Median s</th><th>FEX = 100%</th><th>Min – max s</th><th>IQR s</th><th>MAD s</th><th>95% CI s</th><th>CPU s</th><th>RSS MiB</th></tr></thead><tbody>");
+    s.push_str("</div><h3>Performance &amp; integrity</h3><div class='scroll'><table><thead><tr><th>Workload</th><th>Cache</th><th>Engine</th><th>Correctness</th><th>Median s</th><th>% of Native ARM64</th><th>% of FEX</th><th>Min – max s</th><th>IQR s</th><th>MAD s</th><th>95% CI s</th><th>CPU s</th><th>RSS MiB</th></tr></thead><tbody>");
     for (k, g) in &d.groups {
         let e = &k.engine;
         write!(
@@ -242,9 +253,9 @@ fn section(d: &Dataset) -> String {
         )
         .unwrap();
         if let Some(v) = &g.wall {
-            write!(s,"<td>{:.3}</td><td>{}</td><td>{:.3} – {:.3}</td><td>{:.3}</td><td>{:.3}</td><td>{:.3} – {:.3}</td><td>{}</td><td>{}</td>",v.median,pct(d.score(k)),v.min,v.max,v.iqr,v.mad,v.ci.0,v.ci.1,display(g.cpu),display(g.rss)).unwrap();
+            write!(s,"<td>{:.3}</td><td>{}</td><td>{}</td><td>{:.3} – {:.3}</td><td>{:.3}</td><td>{:.3}</td><td>{:.3} – {:.3}</td><td>{}</td><td>{}</td>",v.median,pct(d.relative(k,"native")),pct(d.score(k)),v.min,v.max,v.iqr,v.mad,v.ci.0,v.ci.1,display(g.cpu),display(g.rss)).unwrap();
         } else {
-            s.push_str("<td colspan='8'>No verified sample</td>");
+            s.push_str("<td colspan='9'>No verified sample</td>");
         }
         s.push_str("</tr>");
     }
@@ -297,8 +308,12 @@ fn section(d: &Dataset) -> String {
         .flat_map(|r| {
             [
                 (
-                    dll(&r.engine),
-                    r.dll_sha256.as_deref().unwrap_or("unavailable"),
+                    probe_name(&r.engine),
+                    r.dll_sha256.as_deref().unwrap_or(if r.engine == "native" {
+                        "no translator"
+                    } else {
+                        "unavailable"
+                    }),
                 ),
                 (r.workload.as_str(), r.exe_sha256.as_str()),
             ]
@@ -501,22 +516,31 @@ fn render(data: &[Dataset]) -> Result<String> {
     s.push_str("</main></body></html>");
     Ok(s)
 }
+fn read_results(input: &str) -> Result<String> {
+    let path = if Path::new(input).is_file() {
+        PathBuf::from(input)
+    } else {
+        PathBuf::from(format!("results/{input}.jsonl"))
+    };
+    fs::read_to_string(&path).with_context(|| path.display().to_string())
+}
+fn schema_two(raw: &str) -> Result<bool> {
+    let first: serde_json::Value =
+        serde_json::from_str(raw.lines().next().context("empty dataset")?)?;
+    Ok(first["schema"] == 2)
+}
+fn parse_trials(raw: &str) -> Result<Vec<experiment::Trial>> {
+    raw.lines()
+        .map(|line| Ok(serde_json::from_str(line)?))
+        .collect()
+}
 pub fn html(inputs: &[String], path: &Path) -> Result<()> {
     let mut trials = vec![];
     let mut data = vec![];
     for input in inputs {
-        let path = if Path::new(input).is_file() {
-            PathBuf::from(input)
-        } else {
-            PathBuf::from(format!("results/{input}.jsonl"))
-        };
-        let raw = fs::read_to_string(path)?;
-        let first: serde_json::Value =
-            serde_json::from_str(raw.lines().next().context("empty dataset")?)?;
-        if first["schema"] == 2 {
-            for line in raw.lines() {
-                trials.push(serde_json::from_str(line)?);
-            }
+        let raw = read_results(input)?;
+        if schema_two(&raw)? {
+            trials.extend(parse_trials(&raw)?);
         } else {
             data.push(Dataset::parse(&raw)?);
         }
@@ -673,6 +697,20 @@ mod tests {
         let c = dataset(&[failed, example("fex", 1.)]).unwrap();
         assert!(c.score(&Key::from(&c.rows[0])).is_none());
         assert!(comparison(&a, &c).unwrap().contains("FAIL 0/1"));
+    }
+    #[test]
+    fn native_reference_can_be_beaten_in_legacy_reports() {
+        let mut native = example("hex", 2.);
+        native.engine = "native".into();
+        native.dll_sha256 = None;
+        native.probe = Some(NATIVE.into());
+        native.exe_sha256 = "a".repeat(64);
+        let d = dataset(&[native, example("hex", 1.), example("fex", 1.5)]).unwrap();
+        let table = comparison(&d, &d).unwrap();
+        let html = render(&[d]).unwrap();
+        for token in ["% of Native ARM64", "% of FEX", "200.0%", "150.0%"] {
+            assert!(table.contains(token) && html.contains(token), "{token}");
+        }
     }
     #[test]
     fn rejects_mixed_environments() {

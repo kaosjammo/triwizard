@@ -10,6 +10,12 @@ pub struct Trial {
     pub hardware: serde_json::Value,
     pub diagnostic: bool,
     pub probe_sample: Sample,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workload_probes: Vec<Sample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x64_exe_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     pub fixture_sha256: String,
 }
 pub trait Backend {
@@ -82,10 +88,10 @@ pub fn run(lab: Option<Lab>, r: Run, repo: &Path) -> Result<()> {
         "requires Android"
     );
     let host = runner::Host::new(lab.context("host")?, &r)?;
-    schedule(&host, &r, r.engines.clone(), &file)
+    schedule(&host, &r, r.engine_names(), &file)
 }
 
-fn workloads(r: &Run) -> Vec<&'static str> {
+pub fn workloads(r: &Run) -> Vec<&'static str> {
     let has = |name: &str| {
         r.suite
             .iter()
@@ -96,7 +102,7 @@ fn workloads(r: &Run) -> Vec<&'static str> {
     if all || has("micro") {
         list.push("micro");
     }
-    if all || has("micro") || has("cpu") {
+    if all || has("micro") || has("cpu") || has("cpu-suite") {
         list.push("cpu");
     }
     if all || has("startup") {
@@ -134,6 +140,34 @@ pub fn schedule(
     let mut seed = r.seed;
     let mut failures = 0;
     for w in workloads(r) {
+        // Exercise the actual ARM64 executable and each requested endpoint
+        // with load tracing outside the timer. Keep the chosen launch mode.
+        let mut extra = Vec::new();
+        if let Some(p) = probes.get("native")
+            && p.failure.is_none()
+            && w != "micro"
+        {
+            let endpoints = match w {
+                "cpu" => vec![None],
+                "openttd-startup" => vec![Some(10)],
+                "openttd-gameplay" => vec![Some(20), Some(long)],
+                _ => vec![Some(long)],
+            };
+            for ticks in endpoints {
+                let mut sample = Sample {
+                    ticks,
+                    ..Default::default()
+                };
+                if let Err(err) = b.launch(r, "native", "warm", w, &mut sample, true) {
+                    sample.failure = Some(format!("native probe: {err:#}"));
+                }
+                eprintln!(
+                    "native {w} {ticks:?} probe {}",
+                    sample.failure.as_deref().unwrap_or("PASS")
+                );
+                extra.push(sample);
+            }
+        }
         let n = if w == "micro" {
             r.micro_iterations.unwrap_or(r.iterations)
         } else {
@@ -149,6 +183,12 @@ pub fn schedule(
                     &["warm"][..]
                 } {
                     let p = &probes[e];
+                    let native = e == "native";
+                    let workload_probes = if native { extra.clone() } else { vec![] };
+                    let failure = p
+                        .failure
+                        .clone()
+                        .or_else(|| workload_probes.iter().find_map(|s| s.failure.clone()));
                     let mut row = Row {
                         schema: 2,
                         ticks_100_only: false,
@@ -158,19 +198,16 @@ pub fn schedule(
                         engine: e.clone(),
                         dll_sha256: b.hash(e),
                         workload: w.into(),
-                        exe_sha256: b.hash(w).unwrap_or_else(|| OTTD.into()),
+                        exe_sha256: b.hash(workload_file(e, w)).unwrap_or_default(),
                         iteration,
                         position,
                         seed: r.seed,
                         cache: cache.into(),
-                        probe: p
-                            .failure
-                            .is_none()
-                            .then(|| dll(e.split('-').next().unwrap()).into()),
+                        probe: failure.is_none().then(|| probe_name(e).into()),
                         samples: vec![],
                         startup_s: None,
                         ticks_per_s: None,
-                        failure: p.failure.clone(),
+                        failure,
                     };
                     if row.failure.is_none()
                         && let Err(err) = b.cooldown(r)
@@ -226,6 +263,13 @@ pub fn schedule(
                             || e.ends_with("-hot")
                             || e.ends_with("-profile"),
                         probe_sample: p.clone(),
+                        workload_probes,
+                        runtime: native.then(|| NATIVE.into()),
+                        x64_exe_sha256: if native {
+                            b.hash(workload_file("hex", w))
+                        } else {
+                            None
+                        },
                         fixture_sha256: save::BUSY.into(),
                     };
                     let mut f = file.lock().unwrap();

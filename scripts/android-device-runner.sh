@@ -64,11 +64,15 @@ case "${1:-}" in
     run) shift ;;
     *) exit 64 ;;
 esac
-engine=$1 cache=$2 mode=$3 action=$4 ticks=$5 limit=$6
+engine=$1 cache=$2 mode=$3 action=$4 ticks=$5 limit=$6 trace=$7
+unset HODLL64
+suffix=
+game=ttd/openttd.exe
 unset HEX_ENGINE HEX_PROFILE HEX_V2_HOT HEX_V2_DIAG_UNSAFE_NO_BARRIERS
 unset FEX_TSOENABLED FEX_VECTORTSOENABLED FEX_MEMCPYSETTSOENABLED
 case "$cache" in cold|warm) ;; *) exit 64 ;; esac
 case "$engine" in
+    native) suffix=-arm64; game=openttd-arm64/openttd.exe ;;
     hex-stage2) dll=hex.dll; source=stage2/hex.dll ;;
     hex-stage3a) dll=hex.dll; source=hex.dll; export HEX_ENGINE=stage3a ;;
     hex|hex-v2|hex-v2-diag-nobarrier|hex-v2-profile|hex-v2-hot)
@@ -88,27 +92,38 @@ case "$engine" in
 esac
 lane=$root/runs/$engine-$cache
 drive=$lane/prefix/drive_c
-installed=$drive/windows/system32/$dll
+if [ "$engine" != native ]; then
+    installed=$drive/windows/system32/$dll
+    export HODLL64=$dll
+fi
+check_engine() {
+    if [ "$engine" != native ]; then cmp "$installed" "$root/engines/$source"; fi
+}
 cd "$root"
 [ ! -L runs ] && [ ! -L "$lane" ] || exit 65
 if [ "$action" = probe ] || [ "$cache" = cold ]; then
     rm -rf "$lane"
     mkdir -p "$drive/windows/system32" "$lane/home" "$lane/tmp"
-    cp "$root/engines/$source" "$installed"
-    cp "$root"/work/*.exe "$drive/"
+    if [ "$engine" != native ]; then cp "$root/engines/$source" "$installed"; fi
+    for exe in microbench bench_suite; do
+        cp "$root/work/$exe$suffix.exe" "$drive/$exe.exe"
+    done
     cp -R "$root/work/ttd" "$drive/ttd"
+    if [ "$engine" = native ]; then cp "$root/work/$game" "$drive/ttd/openttd.exe"; fi
 fi
 cd "$drive"
-cmp "$installed" "$root/engines/$source"
-export LANG=C TZ=UTC HODLL64=$dll WINEDEBUG=-all
+check_engine
+export LANG=C TZ=UTC WINEDEBUG=-all
+if [ "$trace" = 1 ]; then export WINEDEBUG=+loaddll; fi
 export WINEDLLOVERRIDES=mscoree,mshtml,winemenubuilder.exe,winedbg.exe=
 case "$action" in
-    probe|micro) cmp microbench.exe "$root/work/microbench.exe"
+    probe|micro) cmp microbench.exe "$root/work/microbench$suffix.exe"
         set -- 'C:\microbench.exe'
-        if [ "$action" = probe ]; then export WINEDEBUG=+loaddll; fi ;;
-    cpu) cmp bench_suite.exe "$root/work/bench_suite.exe"; set -- 'C:\bench_suite.exe' ;;
+        ;;
+    cpu) cmp bench_suite.exe "$root/work/bench_suite$suffix.exe"; set -- 'C:\bench_suite.exe' ;;
     openttd-startup|openttd-gameplay|openttd-sustained)
-        for f in busy-network.sav openttd.exe openttd.cfg; do cmp "ttd/$f" "$root/work/ttd/$f"; done
+        cmp ttd/openttd.exe "$root/work/$game"
+        for f in busy-network.sav openttd.cfg; do cmp "ttd/$f" "$root/work/ttd/$f"; done
         rm -f ttd/save/autosave/exit.sav
         set -- 'C:\ttd\openttd.exe' -c 'C:\ttd\openttd.cfg' -x -v "null:ticks=$ticks" -s null -m null -b 32bpp-simple -g 'C:\ttd\busy-network.sav' ;;
     *) exit 64 ;;
@@ -142,7 +157,7 @@ wait "$pid"
 sense >"$lane/end"
 wait "$sampler"
 cat "$lane/end" >>"$lane/trace"
-cmp "$installed" "$root/engines/$source"
+check_engine
 cat "$lane/receipt"
 cat "$lane/trace"
 echo TW-OUTPUT

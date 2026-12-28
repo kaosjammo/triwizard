@@ -79,10 +79,7 @@ pub struct Group {
 pub fn valid(r: &Row) -> bool {
     if r.failure.is_some()
         || !ENGINES.contains(&r.engine.as_str())
-        || r.probe.as_deref() != Some(dll(&r.engine))
-        || r.dll_sha256
-            .as_ref()
-            .is_none_or(|s| !recognised_engine(&r.engine, s))
+        || !valid_engine(r)
         || r.samples.iter().any(|s| {
             s.failure.is_some()
                 || s.exit_code != Some(0)
@@ -101,7 +98,7 @@ pub fn valid(r: &Row) -> bool {
             s.checksum.as_deref() == Some(CHECKSUM) && s.ticks.is_none()
         }
         ("openttd", [s]) if r.ticks_100_only => {
-            r.exe_sha256 == OTTD
+            r.exe_sha256 == openttd_hash(&r.engine)
                 && s.ticks == Some(100)
                 && s.save_sha256.as_ref().is_some_and(|h| h.len() == 64)
                 && s.save
@@ -109,7 +106,7 @@ pub fn valid(r: &Row) -> bool {
                     .is_some_and(|v| save::validate(v, 100).is_ok())
         }
         ("openttd", [a, b]) if !r.ticks_100_only => {
-            r.exe_sha256 == OTTD
+            r.exe_sha256 == openttd_hash(&r.engine)
                 && [(a, 10), (b, 100)].into_iter().all(|(s, t)| {
                     s.ticks == Some(t)
                         && s.save_sha256.as_ref().is_some_and(|h| h.len() == 64)
@@ -207,7 +204,10 @@ impl Dataset {
                 "unknown group"
             );
             ensure!(
-                workloads.entry(&r.workload).or_insert(&r.exe_sha256) == &&r.exe_sha256
+                workloads
+                    .entry((&r.workload, r.engine == "native"))
+                    .or_insert(&r.exe_sha256)
+                    == &&r.exe_sha256
                     && engines.entry(&r.engine).or_insert(&r.dll_sha256) == &&r.dll_sha256,
                 "binary changed within run"
             );
@@ -227,11 +227,14 @@ impl Dataset {
         &self.rows[0]
     }
     pub fn score(&self, k: &Key) -> Option<f64> {
-        let fex = Key {
-            engine: "fex".into(),
+        self.relative(k, "fex")
+    }
+    pub fn relative(&self, k: &Key, reference: &str) -> Option<f64> {
+        let reference = Key {
+            engine: reference.into(),
             ..k.clone()
         };
-        Some(100. * self.groups.get(&fex)?.score_time()? / self.groups.get(k)?.score_time()?)
+        Some(100. * self.groups.get(&reference)?.score_time()? / self.groups.get(k)?.score_time()?)
     }
     pub fn compatible(&self, other: &Self) -> Result<()> {
         let mut a = self.first().build.clone();
@@ -243,7 +246,9 @@ impl Dataset {
             "host, Wine, QEMU, compiler or configuration differs"
         );
         for x in &self.rows {
-            if let Some(y) = other.rows.iter().find(|y| x.workload == y.workload) {
+            if let Some(y) = other.rows.iter().find(|y| {
+                x.workload == y.workload && (x.engine == "native") == (y.engine == "native")
+            }) {
                 ensure!(x.exe_sha256 == y.exe_sha256, "different workload binaries");
             }
             if x.engine != "hex"
