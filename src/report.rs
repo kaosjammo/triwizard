@@ -170,7 +170,7 @@ fn chart(d: &Dataset, w: &str, cache: &str) -> String {
     s.push_str("</svg><p>Relative speed · FEX = 100% · higher is faster</p></article>");
     s
 }
-fn trend(data: &[Dataset], key: &Key) -> String {
+fn trend(data: &[&Dataset], key: &Key) -> String {
     let points: Vec<_> = data
         .iter()
         .enumerate()
@@ -246,8 +246,11 @@ fn section(d: &Dataset) -> String {
         }
         s.push_str("</tr>");
     }
-    s.push_str("</tbody></table></div><p>OpenTTD uses the 100-tick leg. CPU is user plus system. RSS is the median of process peak values. Failed groups cannot score. OMEN was unrun.</p>");
-    if d.groups.keys().any(|k| k.workload == "openttd") {
+    s.push_str("</tbody></table></div><p>OpenTTD uses the 100-tick leg. CPU is user plus system. RSS is the median of process peak values. Failed groups cannot score. OMEN runs separately from TRIWIZARD.</p>");
+    if d.rows
+        .iter()
+        .any(|r| r.workload == "openttd" && !r.ticks_100_only)
+    {
         s.push_str("<h3>OpenTTD · paired simulation</h3><div class='scroll'><table><thead><tr><th>Engine</th><th>Cache</th><th>10 ticks · s</th><th>100 ticks · s</th><th>Fixed cost · s</th><th>Ticks / s</th><th>Positive deltas</th></tr></thead><tbody>");
         for (k, g) in d.groups.iter().filter(|(k, _)| k.workload == "openttd") {
             write!(s,"<tr><td class='{}'>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{} / {}</td></tr>",k.engine,name(&k.engine),k.cache,display(g.short),display(g.score_time()),display(g.startup.filter(|_|g.passed())),display(g.rate.filter(|_|g.passed())),g.resolved,g.good).unwrap();
@@ -309,6 +312,138 @@ fn section(d: &Dataset) -> String {
     s.push_str("</pre></details></details></section>");
     s
 }
+// Profiled datasets provide counters only. Keep their instrumented wall
+// times out of the history plot and the ranked table.
+fn profiled(d: &Dataset) -> bool {
+    d.rows
+        .iter()
+        .flat_map(|r| &r.samples)
+        .any(|s| s.hex_counters.get("profile") == Some(&1))
+}
+
+fn ablation(data: &[&Dataset]) -> String {
+    let mut out = String::from(
+        "<section><div class='eyebrow'>HEX · median wall seconds · lower is faster</div><h2>Runtime ablation</h2><div class='scroll'><table><thead><tr><th>Run</th><th>Micro</th><th>vs first</th><th>Checksums</th><th>100 ticks</th><th>vs first</th><th>Saves</th><th>JIT compiles</th><th>Pack hits</th><th>Code ratio</th><th>Peak MiB</th></tr></thead><tbody>",
+    );
+    let mut reference = [None; 2];
+    for (i, d) in data.iter().enumerate() {
+        write!(out, "<tr><td class='hex'>{}</td>", esc(&d.first().label)).unwrap();
+        for (j, name) in ["micro", "openttd"].into_iter().enumerate() {
+            let g = d.groups.get(&Key {
+                engine: "hex".into(),
+                cache: "warm".into(),
+                workload: name.into(),
+            });
+            let wall = g.and_then(Group::score_time);
+            if i == 0 {
+                reference[j] = wall;
+            }
+            let delta = if i == 0 {
+                "—".into()
+            } else {
+                change(reference[j], wall)
+            };
+            write!(
+                out,
+                "<td>{}</td><td>{delta}</td><td>{}</td>",
+                display(wall),
+                status(g)
+            )
+            .unwrap();
+        }
+        let samples: Vec<_> = d
+            .rows
+            .iter()
+            .filter(|r| {
+                r.engine == "hex" && r.workload == "openttd" && r.cache == "warm" && valid(r)
+            })
+            .filter_map(|r| r.samples.last())
+            .collect();
+        let counter = |key: &str| {
+            stats::median(
+                samples
+                    .iter()
+                    .filter_map(|s| s.hex_counters.get(key).map(|v| *v as f64))
+                    .collect(),
+            )
+            .map(|v| format!("{v:.0}"))
+            .unwrap_or_else(|| "—".into())
+        };
+        let expansion = stats::median(
+            samples
+                .iter()
+                .filter_map(|s| {
+                    let guest = *s.hex_counters.get("guest_bytes")?;
+                    let host = *s.hex_counters.get("host_bytes")?;
+                    (guest > 0).then_some(host as f64 / guest as f64)
+                })
+                .collect(),
+        );
+        let rss = stats::median(
+            samples
+                .iter()
+                .map(|s| s.peak_rss_kib as f64 / 1024.)
+                .collect(),
+        );
+        write!(
+            out,
+            "<td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            counter("compiled"),
+            counter("grimoire_hits"),
+            display(expansion),
+            display(rss)
+        )
+        .unwrap();
+    }
+    out.push_str("</tbody></table></div><p>Warm runs. The last four columns show 100-tick medians. Code ratio divides published host bytes by the corresponding translated guest bytes, including repeated translations. Save checks cover selected simulation fields and CITY and INDY digests. Complete save files can differ.</p></section>");
+    out
+}
+
+fn profile_section(d: &Dataset) -> String {
+    let mut out = format!(
+        "<section><div class='eyebrow'>Separate instrumented run · excluded from timings</div><h2>{}</h2><div class='scroll'><table><thead><tr><th>Workload</th><th>Translated</th><th>Dispatch</th><th>JIT / pack</th><th>Native EC</th><th>Total ticks</th><th>Frequency Hz</th><th>Host bytes</th><th>Guest bytes</th></tr></thead><tbody>",
+        esc(&d.first().label)
+    );
+    for row in &d.rows {
+        if !valid(row) {
+            write!(
+                out,
+                "<tr><td>{}</td><td colspan='8'>Failed verification</td></tr>",
+                esc(&row.workload)
+            )
+            .unwrap();
+            continue;
+        }
+        let counters = &row.samples.last().unwrap().hex_counters;
+        let get = |key: &str| counters.get(key).copied().unwrap_or(0);
+        let ticks = ["t_exec", "t_dispatch", "t_compile", "t_ec"].map(get);
+        let total = ticks.iter().sum::<u64>();
+        write!(out, "<tr><td>{}</td>", title(&row.workload)).unwrap();
+        for n in ticks {
+            write!(
+                out,
+                "<td>{}</td>",
+                pct((total > 0).then_some(100. * n as f64 / total as f64))
+            )
+            .unwrap();
+        }
+        write!(
+            out,
+            "<td>{total}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            get("cntfrq"),
+            get("host_bytes"),
+            get("guest_bytes")
+        )
+        .unwrap();
+    }
+    out.push_str("</tbody></table></div><p>CNTVCT_EL0 measures elapsed counter ticks summed across threads. EC includes waits until re-entry. The initial file integrity pass precedes dispatch. These shares describe HEX only.</p><details><summary>Profile evidence</summary><pre>");
+    for row in &d.rows {
+        writeln!(out, "{}", esc(&serde_json::to_string(row).unwrap())).unwrap();
+    }
+    out.push_str("</pre></details></section>");
+    out
+}
+
 fn render(data: &[Dataset]) -> Result<String> {
     let first = data.first().context("no input files")?;
     for (i, d) in data.iter().enumerate() {
@@ -317,6 +452,21 @@ fn render(data: &[Dataset]) -> Result<String> {
         }
     }
     let mut s = include_str!("dashboard.html").replace("@MODE@", banner(first));
+    let (profiles, timed): (Vec<_>, Vec<_>) = data.iter().partition(|d| profiled(d));
+    if timed.len() > 1
+        && timed
+            .iter()
+            .any(|d| d.rows.iter().any(|r| r.ticks_100_only))
+    {
+        if first.first().build.mode == "diagnostic-qemu" {
+            s.push_str("<p>QEMU-hosted diagnostic</p>");
+        }
+        s.push_str(&ablation(&timed));
+    }
+    for d in profiles {
+        s.push_str(&profile_section(d));
+    }
+    let data = &timed;
     for d in data.iter().rev() {
         s.push_str(&section(d));
     }
@@ -332,7 +482,7 @@ fn render(data: &[Dataset]) -> Result<String> {
     if !trends.is_empty() {
         write!(
             s,
-            "<h2>HEX across commits</h2><div class='grid'>{trends}</div>"
+            "<h2>HEX across runs</h2><div class='grid'>{trends}</div>"
         )
         .unwrap();
     }
@@ -360,6 +510,7 @@ mod tests {
     fn example(e: &str, time: f64) -> Row {
         Row {
             schema: 1,
+            ticks_100_only: false,
             label: "sample <script>".into(),
             unix_s: 1,
             build: Build {
@@ -409,6 +560,34 @@ mod tests {
         )
     }
     #[test]
+    fn single_simulation_is_explicit_and_validated() {
+        let mut r: Row = include_str!("../results/stage2-baseline.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str::<Row>(line).unwrap())
+            .find(|r| r.engine == "hex" && r.workload == "openttd")
+            .unwrap();
+        r.samples.remove(0);
+        assert!(!valid(&r));
+        r.ticks_100_only = true;
+        assert!(valid(&r));
+        let d = dataset(std::slice::from_ref(&r)).unwrap();
+        let group = d.groups.values().next().unwrap();
+        assert_eq!(group.rate, None);
+        assert_eq!(group.short, None);
+        r.samples[0].save.as_mut().unwrap().indy_sha256.clear();
+        assert!(!valid(&r));
+    }
+
+    #[test]
+    fn profile_is_never_a_timing_series() {
+        let mut r = example("hex", 2.);
+        r.samples[0].hex_counters.insert("profile".into(), 1);
+        let h = render(&[dataset(&[r]).unwrap()]).unwrap();
+        assert!(h.contains("excluded from timings"));
+        assert!(!h.contains("HEX history"));
+    }
+
+    #[test]
     fn jsonl_schema_and_failure_retention() {
         let mut r = example("hex", 1.);
         assert!(dataset(&[r.clone(), r.clone()]).is_err());
@@ -434,7 +613,7 @@ mod tests {
         r.samples[0].user_s = 0.;
         assert!(!valid(&r));
         let h = render(&[dataset(&[example("fex", 1.)]).unwrap()]).unwrap();
-        assert!(!h.contains("HEX across commits"));
+        assert!(!h.contains("HEX across runs"));
     }
     #[test]
     fn regression_direction_and_normalisation() {

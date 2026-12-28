@@ -282,6 +282,29 @@ impl Lane<'_> {
             .arg(self.dir.join("tmp"))
             .args(["/tmp", "--dev", "/dev", "--proc", "/proc", "--chdir"])
             .arg(&drive);
+        // The sandbox clears the parent environment. Forward only RUNE's
+        // explicit controls and check the DLL's effective settings below.
+        const SETTINGS: [(&str, &str); 7] = [
+            ("HEX_CHARM_CHAIN", "chain"),
+            ("HEX_CHARM_IBC", "ibc"),
+            ("HEX_CHARM_REGPIN", "regpin"),
+            ("HEX_CHARM_DEADFLAGS", "deadflags"),
+            ("HEX_CHARM_TRACE", "trace"),
+            ("HEX_CODE_CACHE_MB", "cache_mb"),
+            ("HEX_PROFILE", "profile"),
+        ];
+        let mut expected = Vec::new();
+        if self.e == "hex" {
+            for (name, counter) in SETTINGS {
+                if let Ok(value) = std::env::var(name) {
+                    expected.push((counter, value.parse::<u64>()?));
+                    c.env(name, value);
+                }
+            }
+            if let Some(path) = std::env::var_os("HEX_GRIMOIRE") {
+                c.env("HEX_GRIMOIRE", path);
+            }
+        }
         if self.lab.build.qemu_sha256.is_some() {
             c.env("FEX_TSOENABLED", "0")
                 .env("FEX_VECTORTSOENABLED", "0")
@@ -346,6 +369,18 @@ impl Lane<'_> {
             hash(installed)? == self.sha,
             "emulator changed during execution"
         );
+        for (key, value) in expected {
+            ensure!(
+                s.hex_counters.get(key) == Some(&value),
+                "HEX did not confirm {key}={value}"
+            );
+        }
+        if self.e == "hex" && s.ticks.is_some() && std::env::var_os("HEX_GRIMOIRE").is_some() {
+            ensure!(
+                s.hex_counters.get("grimoire_hits").is_some_and(|n| *n > 0),
+                "no HEXPACK hits"
+            );
+        }
         if probe {
             verify(&log, self.e)?;
         }
@@ -444,6 +479,7 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
                 } {
                     let mut row = Row {
                         schema: 1,
+                        ticks_100_only: r.ticks_100_only && w == "openttd",
                         label: r.label.clone(),
                         unix_s: now(),
                         build: lab.build.clone(),
@@ -480,6 +516,8 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
                         };
                         for ticks in if w == "micro" {
                             vec![None]
+                        } else if row.ticks_100_only {
+                            vec![Some(100)]
                         } else {
                             vec![Some(10), Some(100)]
                         } {
@@ -505,7 +543,7 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
                             );
                             row.samples.push(s);
                         }
-                        if w == "openttd" && row.failure.is_none() {
+                        if w == "openttd" && !row.ticks_100_only && row.failure.is_none() {
                             let short = row.samples[0].wall_s;
                             let slope = (row.samples[1].wall_s - short) / 90.;
                             if slope > 0. && short >= slope * 10. {

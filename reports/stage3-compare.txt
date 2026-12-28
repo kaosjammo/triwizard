@@ -1,0 +1,48 @@
+Performance & Correctness Regression Table
+QEMU DIAGNOSTIC · functional evidence only | stage2-baseline → stage3-chain
+Median wall seconds (OpenTTD 100 ticks) · lower is better · OMEN UNRUN
+Workload             Cache  Engine       Before     After       Change    FEX=100  Integrity before → after
+Micro · checksum     warm   HEX           7.428     5.176    🟢 -30.31%          —  PASS 10/10 → PASS 10/10
+OpenTTD · saves      warm   HEX         117.607    51.368    🟢 -56.32%          —  PASS 3/3 → PASS 3/3
+Performance & Correctness Regression Table
+QEMU DIAGNOSTIC · functional evidence only | stage2-baseline → stage3-ibc
+Median wall seconds (OpenTTD 100 ticks) · lower is better · OMEN UNRUN
+Workload             Cache  Engine       Before     After       Change    FEX=100  Integrity before → after
+Micro · checksum     warm   HEX           7.428     3.901    🟢 -47.48%          —  PASS 10/10 → PASS 10/10
+OpenTTD · saves      warm   HEX         117.607    50.190    🟢 -57.32%          —  PASS 3/3 → PASS 3/3
+Performance & Correctness Regression Table
+QEMU DIAGNOSTIC · functional evidence only | stage2-baseline → stage3-deadflags
+Median wall seconds (OpenTTD 100 ticks) · lower is better · OMEN UNRUN
+Workload             Cache  Engine       Before     After       Change    FEX=100  Integrity before → after
+Micro · checksum     warm   HEX           7.428     8.096     🔴 +9.00%          —  PASS 10/10 → PASS 10/10
+OpenTTD · saves      warm   HEX         117.607   130.294    🔴 +10.79%          —  PASS 3/3 → PASS 3/3
+Performance & Correctness Regression Table
+QEMU DIAGNOSTIC · functional evidence only | stage2-baseline → stage3-regpin
+Median wall seconds (OpenTTD 100 ticks) · lower is better · OMEN UNRUN
+Workload             Cache  Engine       Before     After       Change    FEX=100  Integrity before → after
+Micro · checksum     warm   HEX           7.428     8.052     🔴 +8.41%          —  PASS 10/10 → PASS 10/10
+OpenTTD · saves      warm   HEX         117.607   133.535    🔴 +13.54%          —  PASS 3/3 → PASS 3/3
+Performance & Correctness Regression Table
+QEMU DIAGNOSTIC · functional evidence only | stage2-baseline → stage3-core
+Median wall seconds (OpenTTD 100 ticks) · lower is better · OMEN UNRUN
+Workload             Cache  Engine       Before     After       Change    FEX=100  Integrity before → after
+Micro · checksum     warm   HEX           7.428     3.133    🟢 -57.82%          —  PASS 10/10 → PASS 10/10
+OpenTTD · saves      warm   HEX         117.607    35.701    🟢 -69.64%          —  PASS 3/3 → PASS 3/3
+Performance & Correctness Regression Table
+QEMU DIAGNOSTIC · functional evidence only | stage2-baseline → stage3-trace
+Median wall seconds (OpenTTD 100 ticks) · lower is better · OMEN UNRUN
+Workload             Cache  Engine       Before     After       Change    FEX=100  Integrity before → after
+Micro · checksum     warm   HEX           7.428     3.151    🟢 -57.58%          —  PASS 10/10 → PASS 10/10
+OpenTTD · saves      warm   HEX         117.607    33.955    🟢 -71.13%          —  PASS 3/3 → PASS 3/3
+Performance & Correctness Regression Table
+QEMU DIAGNOSTIC · functional evidence only | stage2-baseline → stage3-bounded
+Median wall seconds (OpenTTD 100 ticks) · lower is better · OMEN UNRUN
+Workload             Cache  Engine       Before     After       Change    FEX=100  Integrity before → after
+Micro · checksum     warm   HEX           7.428     3.179    🟢 -57.20%          —  PASS 10/10 → PASS 10/10
+OpenTTD · saves      warm   HEX         117.607    34.692    🟢 -70.50%          —  PASS 3/3 → PASS 3/3
+Performance & Correctness Regression Table
+QEMU DIAGNOSTIC · functional evidence only | stage2-baseline → stage3-magic
+Median wall seconds (OpenTTD 100 ticks) · lower is better · OMEN UNRUN
+Workload             Cache  Engine       Before     After       Change    FEX=100  Integrity before → after
+Micro · checksum     warm   HEX           7.428     3.845    🟢 -48.24%          —  PASS 10/10 → PASS 10/10
+OpenTTD · saves      warm   HEX         117.607    34.966    🟢 -70.27%          —  PASS 3/3 → PASS 3/3

@@ -94,8 +94,18 @@ pub fn valid(r: &Row) -> bool {
         return false;
     }
     match (r.workload.as_str(), r.samples.as_slice()) {
-        ("micro", [s]) => s.checksum.as_deref() == Some(CHECKSUM) && s.ticks.is_none(),
-        ("openttd", [a, b]) => {
+        ("micro", [s]) if !r.ticks_100_only => {
+            s.checksum.as_deref() == Some(CHECKSUM) && s.ticks.is_none()
+        }
+        ("openttd", [s]) if r.ticks_100_only => {
+            r.exe_sha256 == OTTD
+                && s.ticks == Some(100)
+                && s.save_sha256.as_ref().is_some_and(|h| h.len() == 64)
+                && s.save
+                    .as_ref()
+                    .is_some_and(|v| save::validate(v, 100).is_ok())
+        }
+        ("openttd", [a, b]) if !r.ticks_100_only => {
             r.exe_sha256 == OTTD
                 && [(a, 10), (b, 100)].into_iter().all(|(s, t)| {
                     s.ticks == Some(t)

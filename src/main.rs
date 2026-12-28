@@ -103,6 +103,9 @@ struct Run {
     seed: u64,
     #[arg(long)]
     cold_and_warm: bool,
+    /// Measure only the 100-tick simulation. No paired slope is estimated.
+    #[arg(long)]
+    ticks_100_only: bool,
     #[arg(long,default_value_t=360,value_parser=clap::value_parser!(u32).range(1..))]
     timeout: u32,
 }
@@ -135,6 +138,8 @@ struct Sample {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Row {
     schema: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ticks_100_only: bool,
     label: String,
     unix_s: u64,
     build: Build,

@@ -1,0 +1,30 @@
+stage3-chain
+047af0a897c49e4be234bf231e08d841e55063cd107308cd36be6de4c104bdeb
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F70A6780000: native
+stage3-ibc
+f7536c03dbde04b9b5aa754f7abf5efefe68bebc3d116ebfc4999c98eb3ab476
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F8BB1400000: native
+stage3-deadflags
+a95d8f8c4c3c202ae35c68be23bb0fc474b236b9899b803b62df66cd2898ba5c
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006FB888870000: native
+stage3-regpin
+b7db247f2d311706acbbdf2649955998b767fc3c7b43c4a632e19af30e510a2f
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F2471C20000: native
+stage3-core
+2aad6379192134c037b46f15fd76830149616dec607dc5df562203915d6bd76f
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006FE5CA6F0000: native
+stage3-trace
+cdbed3817d89cefca097d55457beaf747534ca00b22c2055ebaf22dd8eec3475
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F55F26F0000: native
+stage3-bounded
+dd69be160e966e9304a7da72f3f25d50082943a6e6c94bb3dbfa5c57274b3657
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F3B6A0B0000: native
+stage3-magic
+6b4829a306a83777ee91e4e9e06bb197cd598bdd78f4c93bcf29078aefc09a02
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006FE5A5240000: native
+stage3-profile
+3271bdd471aa20ee7de198d0ad4e3a3b25f26341828e565be032d6441d820378
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F8B82A40000: native
+stage3-reference
+0b678fd1cca632e9c617ac534eb5df8dbd9d672f2e74f9b482ed62a5d50586da
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006FA0186C0000: native
