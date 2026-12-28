@@ -40,7 +40,7 @@ fn status(g: Option<&Group>) -> String {
 fn name(e: &str) -> &str {
     match e {
         "native" => "Native ARM64",
-        "hex" => "HEX",
+        "hex" => "POTTER (HEX)",
         "fex" => "FEX",
         _ => "Box64EC",
     }

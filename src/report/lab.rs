@@ -286,7 +286,15 @@ fn metric(ts: &[&Trial]) -> Option<f64> {
 fn engine_label(e: &str) -> &str {
     match e {
         "native" => "Native ARM64",
-        "hex" => "hex-v2",
+        "hex" | "hex-v2" => "POTTER v2 (HEX)",
+        "hex-stage2" => "POTTER Stage 2 (HEX)",
+        "hex-stage3a" => "POTTER Stage 3A (HEX)",
+        "hex-v2-diag-nobarrier" => "POTTER v2 [diag no-barrier]",
+        "hex-v2-profile" => "POTTER v2 [profile]",
+        "hex-v2-hot" => "POTTER v2 [hot]",
+        "fex" => "FEX",
+        "fex-tso0" => "FEX (TSO=0)",
+        "box64ec" => "Box64EC",
         _ => e,
     }
 }

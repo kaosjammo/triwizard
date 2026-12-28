@@ -30,7 +30,7 @@ const ENGINES: [&str; 4] = ["native", "hex", "fex", "box64ec"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Ord, PartialOrd, clap::ValueEnum)]
 enum Engine {
     Native,
-    #[value(alias = "hex-v2")]
+    #[value(alias = "hex-v2", alias = "potter", alias = "potter-v2")]
     Hex,
     Fex,
     Box64ec,
