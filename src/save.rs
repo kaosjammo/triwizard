@@ -1,0 +1,212 @@
+// OpenTTD 16.0 uncompressed OTTN. Parse lengths, never search binary data for tags.
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    pub seed: u64,
+    pub ticks: u64,
+    pub calendar_day: u64,
+    pub day_fraction: u64,
+    pub towns: usize,
+    pub industries: usize,
+    pub city_sha256: String,
+    pub indy_sha256: String,
+}
+fn take<'a>(s: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
+    let (a, b) = s.split_at_checked(n).context("truncated save")?;
+    *s = b;
+    Ok(a)
+}
+fn num(s: &mut &[u8], n: usize) -> Result<u64> {
+    Ok(take(s, n)?.iter().fold(0, |v, &b| v << 8 | b as u64))
+}
+fn gamma(s: &mut &[u8]) -> Result<usize> {
+    let b = num(s, 1)? as u8;
+    let n = b.leading_ones() as usize;
+    ensure!(n <= 4, "bad variable length");
+    let hi = if n == 4 { 0 } else { b as usize & (127 >> n) };
+    Ok(hi << (8 * n) | num(s, n)? as usize)
+}
+fn field(rows: &[&[u8]], name: &[u8]) -> Result<u64> {
+    ensure!(rows.len() == 2, "expected one record");
+    let (mut h, mut r) = (rows[0], rows[1]);
+    loop {
+        let t = num(&mut h, 1)? as usize;
+        ensure!(t != 0, "field missing");
+        let len = gamma(&mut h)?;
+        let key = take(&mut h, len)?;
+        if t == 26 {
+            let len = gamma(&mut r)?;
+            take(&mut r, len)?;
+            continue;
+        }
+        ensure!((1..=8).contains(&t), "unsupported save column");
+        let v = num(&mut r, 1 << ((t - 1) / 2))?;
+        if key == name {
+            return Ok(v);
+        }
+    }
+}
+pub fn parse(mut s: &[u8]) -> Result<State> {
+    ensure!(
+        take(&mut s, 8)? == b"OTTN\x01\x70\0\0",
+        "expected uncompressed v368"
+    );
+    let mut tables = BTreeMap::new();
+    loop {
+        let tag = take(&mut s, 4)?;
+        if tag == [0; 4] {
+            break;
+        }
+        let kind = num(&mut s, 1)? as usize;
+        if kind & 15 == 0 {
+            let len = (kind << 20) | num(&mut s, 3)? as usize;
+            take(&mut s, len)?;
+            continue;
+        }
+        ensure!((1..=4).contains(&kind), "unknown chunk type");
+        let mut rows = vec![];
+        loop {
+            let n = gamma(&mut s)?;
+            if n == 0 {
+                break;
+            }
+            rows.push(take(&mut s, n - 1)?);
+        }
+        if kind == 3 {
+            ensure!(
+                !rows.is_empty() && tables.insert(tag, rows).is_none(),
+                "empty or duplicate table"
+            );
+        }
+    }
+    ensure!(s.is_empty(), "trailing data");
+    let table = |k: &[u8]| tables.get(k).context("missing table");
+    let date = table(b"DATE")?;
+    let city = &table(b"CITY")?[1..];
+    let indy = &table(b"INDY")?[1..];
+    let count = |rows: &[&[u8]]| rows.iter().filter(|r| !r.is_empty()).count();
+    Ok(State {
+        seed: field(table(b"PATS")?, b"game_creation.generation_seed")?,
+        ticks: field(date, b"tick_counter")?,
+        calendar_day: field(date, b"date")?,
+        day_fraction: field(date, b"date_fract")?,
+        towns: count(city),
+        industries: count(indy),
+        city_sha256: crate::digest(&city.concat()),
+        indy_sha256: crate::digest(&indy.concat()),
+    })
+}
+// The reference pair comes from independent Win64 FEX calibration saves.
+// Require every contestant (including FEX) to match, regardless of run order.
+pub fn validate(s: &State, ticks: u64) -> Result<()> {
+    let (city, indy) = match ticks {
+        10 => (
+            "1b1811d1b7c68bb1ad23c6bcca4e9ef18115739a55dead4df38f2a7b656a3416",
+            "4c3da4a7b4549b994ab9f7a35e4e5b2a03eae99403ae07c98fa691adfa6947ce",
+        ),
+        100 => (
+            "0e4957996c43ead4e20939e8c69f5f0e59cf82778802aaa2a5d8879bb55f82f9",
+            "48c47c3f1ec68aca72d5af7cc71e2c07eb249ec0649cd29ce3dcb91119fd69ed",
+        ),
+        _ => bail!("no reference for {ticks} ticks"),
+    };
+    ensure!(
+        s.seed == 12345
+            && s.ticks == 1280 + ticks
+            && s.calendar_day == 712223 + ticks / 74
+            && s.day_fraction == ticks % 74
+            && s.towns == 2
+            && s.industries == 10
+            && s.city_sha256 == city
+            && s.indy_sha256 == indy,
+        "save differs from reference at {ticks} ticks"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Vec<u8> {
+        let mut out = b"OTTN\x01\x70\0\0".to_vec();
+        fn table(out: &mut Vec<u8>, tag: &[u8], rows: &[&[u8]]) {
+            out.extend(tag);
+            out.push(3);
+            for row in rows {
+                out.push(row.len() as u8 + 1);
+                out.extend(*row);
+            }
+            out.push(0);
+        }
+        table(
+            &mut out,
+            b"DATE",
+            &[
+                b"\x05\x04date\x04\x0adate_fract\x08\x0ctick_counter\0",
+                b"\0\x0a\xde\x1f\0\x0a\0\0\0\0\0\0\x05\x0a",
+            ],
+        );
+        table(
+            &mut out,
+            b"PATS",
+            &[
+                b"\x1a\x01s\x06\x1dgame_creation.generation_seed\0",
+                b"\x01Z\0\0\x30\x39",
+            ],
+        );
+        table(&mut out, b"CITY", &[b"\0", b"a", b"", b"b"]);
+        table(&mut out, b"INDY", &[b"\0", b"test"]);
+        out.extend([0; 4]);
+        out
+    }
+    #[test]
+    fn chunk_boundaries_and_truncation() {
+        let f = fixture();
+        let state = parse(&f).unwrap();
+        assert_eq!(
+            (
+                state.seed,
+                state.ticks,
+                state.calendar_day,
+                state.day_fraction,
+                state.towns,
+                state.industries
+            ),
+            (12345, 1290, 712223, 10, 2, 1)
+        );
+        for end in 0..f.len() {
+            assert!(parse(&f[..end]).is_err());
+        }
+        assert!(validate(&state, 10).is_err());
+        assert!(gamma(&mut &[0xff][..]).is_err());
+        assert_eq!(gamma(&mut &[0x81, 0x23][..]).unwrap(), 291);
+    }
+    #[test]
+    fn wrong_state_never_qualifies() {
+        let mut state = parse(&fixture()).unwrap();
+        state.industries = 10;
+        state.city_sha256 =
+            "1b1811d1b7c68bb1ad23c6bcca4e9ef18115739a55dead4df38f2a7b656a3416".into();
+        state.indy_sha256 =
+            "4c3da4a7b4549b994ab9f7a35e4e5b2a03eae99403ae07c98fa691adfa6947ce".into();
+        validate(&state, 10).unwrap();
+        assert!(validate(&state, 100).is_err());
+        for i in 0..8 {
+            let mut v = state.clone();
+            match i {
+                0 => v.seed += 1,
+                1 => v.ticks += 1,
+                2 => v.calendar_day += 1,
+                3 => v.day_fraction += 1,
+                4 => v.towns -= 1,
+                5 => v.industries -= 1,
+                6 => v.city_sha256.clear(),
+                _ => v.indy_sha256.clear(),
+            }
+            assert!(validate(&v, 10).is_err());
+        }
+    }
+}

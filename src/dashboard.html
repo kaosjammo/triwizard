@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>TRIWIZARD · Performance &amp; correctness</title>
+<style>
+:root{color-scheme:dark;--hex:#67ead5;--fex:#a7adff;--box:#f7b865;--dim:#a3b2c6;--border:#2a3646}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse 75% 520px at 16% 0,#162d3b,transparent),#0a1019;color:#eff5fb;font:15px/1.55 system-ui,sans-serif}
+main{max-width:1380px;margin:auto;padding:clamp(18px,4vw,60px)}h1,h2,h3{margin:0;line-height:1.2}h1{font-size:clamp(36px,6vw,82px);letter-spacing:-.06em;font-weight:820}h2{font-size:clamp(23px,3vw,36px);letter-spacing:-.03em;margin:10px 0 22px;overflow-wrap:anywhere}h3{margin:28px 0 14px;font-weight:600}
+header{display:flex;flex-wrap:wrap;gap:18px;align-items:center;justify-content:space-between;padding-bottom:24px}header span,.eyebrow,small{font:600 12px/1.6 ui-monospace,monospace;letter-spacing:.085em;text-transform:uppercase}
+header span{color:#ffd197;background:#362a1f;border:1px solid #785634;padding:8px 12px;border-radius:6px}.eyebrow{color:var(--hex)}
+section{border-bottom:1px solid var(--border);padding:36px 0;margin-bottom:32px}
+p,small{color:var(--dim)}p{font-size:14px;margin:12px 0 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px}
+article,details,.scroll{background:#101a27;border:1px solid var(--border);border-radius:14px;overflow:hidden}
+article{padding:22px}article h3{margin:0 0 14px;display:flex;align-items:center;justify-content:space-between}article p{margin:0}
+svg{display:block;width:100%;max-height:225px}text,table,pre{font:13px/1.5 ui-monospace,monospace;font-variant-numeric:tabular-nums}text{fill:#e3e9f6;font-size:14px}
+.hex{color:var(--hex);fill:var(--hex)}.fex{color:var(--fex);fill:var(--fex)}.box64ec{color:var(--box);fill:var(--box)}.track{fill:#253141}
+.scroll,pre{overflow:auto}table{border-collapse:collapse;text-align:right;width:100%;white-space:nowrap}
+th,td{padding:13px 12px;border-bottom:1px solid var(--border)}tr:last-child td{border:0}th{font-size:12px;color:var(--dim);background:#172233}
+th:first-child,td:first-child,.meta{text-align:left}.meta{white-space:normal;overflow-wrap:anywhere}.meta th{width:22%}.ok{color:#9ee7b0}.fail{color:#ff9999}
+details{margin-top:18px;padding:0 18px 12px}summary{cursor:pointer;padding:14px 0 4px;font-weight:600}details[open] summary{margin-bottom:14px}pre{max-height:420px;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body><main>
+<header><div><div class="eyebrow">ARM64EC / Performance &amp; correctness</div><h1>TRIWIZARD</h1></div><span>@MODE@</span></header>
+<details><summary>How to read the results</summary>
+<p>Isolated prefixes, seeded Fisher–Yates order and one untimed load trace per engine. Warm trials reuse the prefix and home. Cold trials start with fresh directories. Host page caches remain in place. Every timed invocation starts a fresh Wine session. QEMU runs are diagnostic only and cannot establish native speed.</p>
+<p>Each micro trial must return TRIWIZARD aba8e2f9. OpenTTD 16.0 runs the same Win64 binary twice on a 64 × 64 map with seed 12345. Each new exit save must match the reference seed, tick counter, calendar day and fraction, town and industry counts and record digests. A failed trial disqualifies the group from scoring.</p>
+<p>Relative speed is 100 × median FEX wall time / median engine wall time for the same workload and cache state. Fixed cost is the median paired intercept. Ticks per second equals 90 / median(T100 − T10), including negative differences in that median. Values are unresolved if the slope is non-positive or the intercept negative. Small samples and sign changes make this estimate particularly uncertain.</p>
+<p>Intervals use the 2.5th and 97.5th percentiles of 2,000 deterministic bootstrap medians. IQR is the interquartile range and MAD the median absolute deviation. The Linux getrusage measurements include reaped descendants and server shutdown CPU time. Peak RSS is the largest process high-water mark. Diagnostic runs set FEX_TSOENABLED, FEX_VECTORTSOENABLED and FEX_MEMCPYSETTSOENABLED to zero. Box64EC uses the upstream CI build e273803.</p>
+</details>

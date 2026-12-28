@@ -1,0 +1,559 @@
+use super::*;
+use std::{
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+// This process runs *inside* the PID namespace. Waiting on bubblewrap from
+// the host measures its monitor and loses the Wine process tree.
+#[derive(Debug, Serialize, Deserialize)]
+struct Usage {
+    wall_s: f64,
+    user_s: f64,
+    sys_s: f64,
+    peak_rss_kib: i64,
+}
+pub fn supervise() -> Result<()> {
+    // SAFETY: subreaper status only affects this single-purpose subprocess.
+    ensure!(
+        unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } == 0,
+        "subreaper unavailable"
+    );
+    let mut args = std::env::args_os().skip(2);
+    let receipt = args.next().context("missing receipt path")?;
+    let mut cmd = Command::new(args.next().context("missing launch path")?);
+    cmd.args(args);
+    let start = Instant::now();
+    let status = cmd.status()?;
+    let wall_s = start.elapsed().as_secs_f64();
+    // Wine helpers can double fork. Adopt them and wait for registry flush
+    // and server shutdown outside the wall timer.
+    loop {
+        // SAFETY: this process has no unrelated children. No output pointer is required.
+        if unsafe { libc::waitpid(-1, std::ptr::null_mut(), 0) } >= 0 {
+            continue;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ECHILD) {
+            break;
+        }
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err.into());
+        }
+    }
+    let mut usage = std::mem::MaybeUninit::uninit();
+    // SAFETY: getrusage fills the output on success.
+    ensure!(
+        unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr()) } == 0,
+        "getrusage failed"
+    );
+    let u = unsafe { usage.assume_init() };
+    let secs = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
+    let usage = Usage {
+        wall_s,
+        user_s: secs(u.ru_utime),
+        sys_s: secs(u.ru_stime),
+        peak_rss_kib: u.ru_maxrss,
+    };
+    fs::write(receipt, serde_json::to_vec(&usage)?)?;
+    std::process::exit(status.code().unwrap_or(125))
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    output(
+        Command::new("cp")
+            .args(["-a", "--reflink=auto"])
+            .arg(from.join("."))
+            .arg(to),
+    )?;
+    Ok(())
+}
+fn script(p: PathBuf, body: &str) -> Result<()> {
+    fs::write(&p, format!("#!/bin/sh\n{body}\n"))?;
+    fs::set_permissions(p, fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+fn prepare(lab: &Lab, base: &Path) -> Result<String> {
+    let sys = base.join("sys");
+    copy_tree(&lab.sys, &sys)?;
+    if lab.build.qemu_sha256.is_some() {
+        fs::rename(
+            sys.join("usr/bin/wineserver"),
+            sys.join("usr/bin/wineserver.arm"),
+        )?;
+        script(
+            sys.join("usr/bin/wineserver"),
+            r#"exec "$QEMU" -L "$SYS" "$SYS/usr/bin/wineserver.arm" "$@""#,
+        )?;
+        script(
+            sys.join("usr/lib/wine/aarch64-unix/wine-preloader"),
+            r#"exec "$QEMU" -L "$SYS" -E WINELOADERNOEXEC=1 "$@""#,
+        )?;
+        script(
+            base.join("launch"),
+            r#"exec "$QEMU" -L "$SYS" "$SYS/usr/bin/wine" "$@""#,
+        )?;
+    } else {
+        let pre = sys.join("usr/lib/wine/aarch64-unix/wine-preloader");
+        if pre.with_extension("arm64").exists() {
+            fs::rename(pre.with_extension("arm64"), pre)?;
+        }
+        script(base.join("launch"), r#"exec "$SYS/usr/bin/wine" "$@""#)?;
+    }
+    ensure!(
+        hash(sys.join("usr/bin/wine"))? == lab.build.wine_sha256
+            && hash(sys.join("usr/lib/wine/aarch64-windows/ntdll.dll"))? == lab.build.ntdll_sha256,
+        "Wine changed"
+    );
+    let work = lab.root.join(".cache/workloads");
+    fs::create_dir_all(&work)?;
+    let exe = work.join("microbench.exe");
+    output(
+        Command::new(
+            lab.repo
+                .join(".toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang"),
+        )
+        .env("TMPDIR", base)
+        .args([
+            "-O2",
+            "-nostdlib",
+            "-Wl,-e,entry,--no-insert-timestamp",
+            "workloads/microbench.c",
+            "-lkernel32",
+            "-o",
+        ])
+        .arg(&exe),
+    )?;
+    fs::copy(&exe, base.join("microbench.exe"))?;
+    hash(exe)
+}
+fn verify(log: &str, e: &str) -> Result<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for line in log
+        .lines()
+        .map(str::to_ascii_lowercase)
+        .filter(|s| s.contains(":trace:loaddll:") && s.contains(" loaded "))
+    {
+        if let Some(name) = line
+            .split('"')
+            .nth(1)
+            .and_then(|s| s.rsplit(['\\', '/']).next())
+            && (name == "hex.dll"
+                || name.contains("arm64ec")
+                || name.contains("box64")
+                || name.contains("fex.dll")
+                || name == "xtajit64.dll")
+        {
+            seen.insert(name.to_owned());
+        }
+    }
+    ensure!(
+        seen.len() == 1 && seen.contains(dll(e)),
+        "expected {} alone, saw {seen:?}",
+        dll(e)
+    );
+    Ok(dll(e).into())
+}
+fn shuffle(v: &mut [String], state: &mut u64) {
+    // SplitMix64 plus Fisher-Yates. Seed zero is valid.
+    for i in (1..v.len()).rev() {
+        *state = state.wrapping_add(0x9e3779b97f4a7c15);
+        let mut x = *state;
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+        v.swap(i, ((x ^ (x >> 31)) % ((i + 1) as u64)) as usize);
+    }
+}
+struct Lane<'a> {
+    lab: &'a Lab,
+    base: &'a Path,
+    dir: PathBuf,
+    e: &'a str,
+    sha: &'a str,
+    timeout: u32,
+}
+impl Lane<'_> {
+    fn drive(&self) -> PathBuf {
+        self.dir.join("prefix/drive_c")
+    }
+    fn init(&self, ttd: bool) -> Result<()> {
+        if self.dir.exists() {
+            fs::remove_dir_all(&self.dir)?;
+        }
+        for sub in ["home", "tmp", "prefix/drive_c/windows/system32"] {
+            fs::create_dir_all(self.dir.join(sub))?;
+        }
+        fs::copy(
+            self.base.join(dll(self.e)),
+            self.drive().join("windows/system32").join(dll(self.e)),
+        )?;
+        fs::copy(
+            self.base.join("microbench.exe"),
+            self.drive().join("microbench.exe"),
+        )?;
+        if ttd {
+            copy_tree(
+                &self.lab.repo.join(".cache/openttd"),
+                &self.drive().join("ttd"),
+            )?;
+            fs::copy(
+                "workloads/openttd.cfg",
+                self.drive().join("ttd/openttd.cfg"),
+            )?;
+        }
+        Ok(())
+    }
+    fn measure(&self, s: &mut Sample, probe: bool, exe_sha: &str) -> Result<()> {
+        let drive = self.drive();
+        let save_path = drive.join("ttd/save/autosave/exit.sav");
+        let mut args = vec![r"C:\microbench.exe".to_owned()];
+        let mut exe = drive.join("microbench.exe");
+        if let Some(t) = s.ticks {
+            if save_path.exists() {
+                fs::remove_file(&save_path)?;
+            }
+            exe = drive.join("ttd/openttd.exe");
+            ensure!(
+                hash(drive.join("ttd/openttd.cfg"))? == self.lab.build.config_sha256,
+                "config drift"
+            );
+            args = [
+                r"C:\ttd\openttd.exe",
+                "-c",
+                r"C:\ttd\openttd.cfg",
+                "-x",
+                "-v",
+                &format!("null:ticks={t}"),
+                "-s",
+                "null",
+                "-m",
+                "null",
+                "-b",
+                "32bpp-simple",
+                "-G",
+                "12345",
+                "-g",
+            ]
+            .map(String::from)
+            .to_vec();
+        }
+        ensure!(hash(exe)? == exe_sha, "workload hash mismatch");
+        let installed = drive.join("windows/system32").join(dll(self.e));
+        ensure!(hash(&installed)? == self.sha, "emulator hash mismatch");
+        let out = self.dir.join("stdout");
+        let err = self.dir.join(if probe { "probe.log" } else { "stderr" });
+        let mut c = Command::new("timeout");
+        c.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LANG", "C")
+            .env("TZ", "UTC")
+            .env("HOME", self.dir.join("home"))
+            .env("WINEPREFIX", self.dir.join("prefix"))
+            .env("SYS", self.base.join("sys"))
+            .env("QEMU", &self.lab.qemu)
+            .env(
+                "WINEDLLOVERRIDES",
+                "mscoree,mshtml,winemenubuilder.exe,winedbg.exe=",
+            )
+            .env("HODLL64", dll(self.e))
+            .env("WINEDEBUG", if probe { "+loaddll" } else { "-all" })
+            .args([
+                "--kill-after=5",
+                &self.timeout.to_string(),
+                "bwrap",
+                "--die-with-parent",
+                "--unshare-pid",
+                "--ro-bind",
+                "/",
+                "/",
+                "--bind",
+            ])
+            .arg(&self.dir)
+            .arg(&self.dir)
+            .arg("--bind")
+            .arg(self.dir.join("tmp"))
+            .args(["/tmp", "--dev", "/dev", "--proc", "/proc", "--chdir"])
+            .arg(&drive);
+        if self.lab.build.qemu_sha256.is_some() {
+            c.env("FEX_TSOENABLED", "0")
+                .env("FEX_VECTORTSOENABLED", "0")
+                .env("FEX_MEMCPYSETTSOENABLED", "0");
+        }
+        let receipt = self.dir.join("usage.json");
+        if receipt.exists() {
+            fs::remove_file(&receipt)?;
+        }
+        c.arg(std::env::current_exe()?)
+            .arg("__supervise")
+            .arg(&receipt)
+            .arg(self.base.join("launch"))
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(fs::File::create(&out)?)
+            .stderr(fs::File::create(&err)?);
+        let start = Instant::now();
+        let status = c.status()?;
+        s.wall_s = start.elapsed().as_secs_f64();
+        s.exit_code = status.code();
+        if receipt.is_file() {
+            let usage: Usage = serde_json::from_slice(&fs::read(receipt)?)?;
+            s.wall_s = usage.wall_s;
+            s.user_s = usage.user_s;
+            s.sys_s = usage.sys_s;
+            s.peak_rss_kib = usage.peak_rss_kib;
+        } else if status.success() {
+            bail!("missing child usage receipt")
+        }
+        let log = String::from_utf8_lossy(&fs::read(err)?).into_owned();
+        for line in log.lines().filter(|l| l.starts_with("[HEX] ")) {
+            for item in line.split_whitespace() {
+                if let Some((k, v)) = item.split_once('=')
+                    && let Ok(n) = v.parse()
+                {
+                    s.hex_counters.insert(k.into(), n);
+                }
+            }
+        }
+        if !status.success() {
+            bail!(
+                "{status} {} {}",
+                if s.exit_code == Some(124) {
+                    "timeout"
+                } else {
+                    ""
+                },
+                log.lines()
+                    .last()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            );
+        }
+        ensure!(
+            s.user_s + s.sys_s > 0. && s.peak_rss_kib > 0,
+            "missing child resource measurements"
+        );
+        ensure!(
+            hash(installed)? == self.sha,
+            "emulator changed during execution"
+        );
+        if probe {
+            verify(&log, self.e)?;
+        }
+        if let Some(t) = s.ticks {
+            let bytes = fs::read(save_path).context("missing exit.sav")?;
+            s.save_sha256 = Some(digest(&bytes));
+            s.save = Some(save::parse(&bytes)?);
+            save::validate(s.save.as_ref().unwrap(), t)?;
+        } else {
+            s.checksum = Some(fs::read_to_string(out)?.trim().into());
+            ensure!(
+                s.checksum.as_deref() == Some(CHECKSUM),
+                "micro checksum mismatch"
+            );
+        }
+        Ok(())
+    }
+}
+pub fn run(lab: Lab, r: Run) -> Result<()> {
+    ensure!(
+        !r.label.is_empty()
+            && r.label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)),
+        "invalid label"
+    );
+    ensure!(
+        r.engines
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            == r.engines.len(),
+        "duplicate engines"
+    );
+    fs::create_dir_all("results")?;
+    let mut file =
+        fs::File::create_new(format!("results/{}.jsonl", r.label)).context("use a fresh label")?;
+    let base = lab
+        .root
+        .join(format!(".cache/runs/{}-{}", r.label, std::process::id()));
+    fs::create_dir_all(&base)?;
+    let micro = prepare(&lab, &base)?;
+    let has = |w: &str| r.suite.iter().any(|s| s == "full" || s == w);
+    let mut engines = BTreeMap::new();
+    for e in &r.engines {
+        let mut sha = None;
+        let probe = (|| -> Result<()> {
+            let (src, h) = lab.engine(e)?;
+            sha = Some(h.clone());
+            fs::copy(src, base.join(dll(e)))?;
+            let lane = Lane {
+                lab: &lab,
+                base: &base,
+                dir: base.join(e),
+                e,
+                sha: &h,
+                timeout: r.timeout,
+            };
+            lane.init(has("openttd"))?;
+            lane.measure(&mut Sample::default(), true, &micro)?;
+            Ok(())
+        })()
+        .err()
+        .map(|err| format!("probe {err:#}"));
+        eprintln!(
+            "{e} probe {} SHA-256 {}",
+            probe.as_deref().unwrap_or("PASS"),
+            sha.as_deref().unwrap_or("unavailable")
+        );
+        engines.insert(e.clone(), (sha, probe));
+    }
+    let mut state = r.seed;
+    let mut failed = 0;
+    for w in ["openttd", "micro"].into_iter().filter(|w| has(w)) {
+        let n = if w == "micro" {
+            r.micro_iterations
+                .unwrap_or(if has("openttd") && r.iterations == 3 {
+                    10
+                } else {
+                    r.iterations
+                })
+        } else {
+            r.iterations
+        };
+        for iteration in 1..=n {
+            let mut order = r.engines.clone();
+            shuffle(&mut order, &mut state);
+            for (position, e) in order.iter().enumerate() {
+                let (sha, error) = &engines[e];
+                for cache in if r.cold_and_warm {
+                    vec!["cold", "warm"]
+                } else {
+                    vec!["warm"]
+                } {
+                    let mut row = Row {
+                        schema: 1,
+                        label: r.label.clone(),
+                        unix_s: now(),
+                        build: lab.build.clone(),
+                        engine: e.clone(),
+                        dll_sha256: sha.clone(),
+                        workload: w.into(),
+                        exe_sha256: if w == "micro" {
+                            micro.clone()
+                        } else {
+                            OTTD.into()
+                        },
+                        iteration,
+                        position,
+                        seed: r.seed,
+                        cache: cache.into(),
+                        probe: error.is_none().then(|| dll(e).into()),
+                        samples: vec![],
+                        startup_s: None,
+                        ticks_per_s: None,
+                        failure: error.clone(),
+                    };
+                    if let (Some(sha), None) = (sha, error) {
+                        let lane = Lane {
+                            lab: &lab,
+                            base: &base,
+                            dir: if cache == "cold" {
+                                base.join(format!("{e}-cold"))
+                            } else {
+                                base.join(e)
+                            },
+                            e,
+                            sha,
+                            timeout: r.timeout,
+                        };
+                        for ticks in if w == "micro" {
+                            vec![None]
+                        } else {
+                            vec![Some(10), Some(100)]
+                        } {
+                            let mut s = Sample {
+                                ticks,
+                                ..Default::default()
+                            };
+                            let result = (|| -> Result<()> {
+                                if cache == "cold" {
+                                    lane.init(w == "openttd")?;
+                                }
+                                lane.measure(&mut s, false, &row.exe_sha256)
+                            })();
+                            if let Err(err) = result {
+                                s.failure = Some(format!("{err:#}"));
+                                row.failure = s.failure.clone();
+                            }
+                            eprintln!(
+                                "{w} {iteration}/{n} {cache} {e} {} {:.4}s {}",
+                                ticks.map_or_else(String::new, |n| format!("{n} ticks")),
+                                s.wall_s,
+                                s.failure.as_deref().unwrap_or("PASS")
+                            );
+                            row.samples.push(s);
+                        }
+                        if w == "openttd" && row.failure.is_none() {
+                            let short = row.samples[0].wall_s;
+                            let slope = (row.samples[1].wall_s - short) / 90.;
+                            if slope > 0. && short >= slope * 10. {
+                                row.startup_s = Some(short - slope * 10.);
+                                row.ticks_per_s = Some(1. / slope);
+                            }
+                        }
+                    }
+                    if row.failure.is_some() {
+                        failed += 1;
+                    }
+                    serde_json::to_writer(&mut file, &row)?;
+                    writeln!(file)?;
+                    file.flush()?;
+                }
+            }
+        }
+    }
+    ensure!(failed == 0, "{failed} failed rows retained");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_probe_requires_exact_candidate_and_no_competitor() {
+        let hex = r#"0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00: native"#;
+        let fex = r#"0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\libarm64ecfex.dll" at 00: builtin"#;
+        assert_eq!(verify(hex, "hex").unwrap(), "hex.dll");
+        assert!(verify(fex, "hex").is_err());
+        assert!(verify(&format!("{hex}\n{fex}"), "fex").is_err());
+        assert!(verify("could not load hex.dll", "hex").is_err());
+        assert!(verify(&hex.replace("hex.dll", "nothex.dll"), "hex").is_err());
+    }
+
+    #[test]
+    fn seeded_order_repeats_and_varies() {
+        fn seq(mut seed: u64) -> Vec<Vec<String>> {
+            (0..10)
+                .map(|_| {
+                    let mut engines = ENGINES.map(str::to_string).to_vec();
+                    shuffle(&mut engines, &mut seed);
+                    engines
+                })
+                .collect()
+        }
+        assert_eq!(seq(0), seq(0));
+        assert_ne!(seq(0), seq(123));
+        assert!(seq(12345).windows(2).any(|w| w[0] != w[1]));
+    }
+}

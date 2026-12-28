@@ -1,0 +1,293 @@
+mod report;
+mod runner;
+mod save;
+mod stats;
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Args, Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const BOX: &str = "16efb02c7c16982541886158e2de7e0990500788fd46da0338e12aab2a51594b";
+const FEX: &str = "c374dbee9a58cdb4ce9f727b0d7af9269e6043fdb0f7f4e1608a797cd7af7cf0";
+const OTTD: &str = "90c82ddd0136088cd705c95cbe3e249dd9455a5a2fc142693286e23b118e0af7";
+const CHECKSUM: &str = "TRIWIZARD aba8e2f9";
+const ENGINES: [&str; 3] = ["hex", "fex", "box64ec"];
+fn dll(e: &str) -> &'static str {
+    match e {
+        "hex" => "hex.dll",
+        "fex" => "libarm64ecfex.dll",
+        "box64ec" => "box64ec.dll",
+        _ => unreachable!(),
+    }
+}
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn hash(p: impl AsRef<Path>) -> Result<String> {
+    Ok(digest(
+        &fs::read(&p).with_context(|| p.as_ref().display().to_string())?,
+    ))
+}
+fn output(c: &mut Command) -> Result<String> {
+    let o = c.output()?;
+    ensure!(
+        o.status.success(),
+        "command {c:?} failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    Ok(String::from_utf8(o.stdout)?.trim().into())
+}
+#[derive(Parser)]
+#[command(
+    version,
+    about = "TRIWIZARD | ARM64EC diagnostic and regression laboratory"
+)]
+struct Cli {
+    #[arg(long, global = true, default_value = "/home/mike/projects/hex")]
+    hex_repo: PathBuf,
+    #[arg(long, global = true)]
+    hex_dll: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    Check,
+    Run(Run),
+    Compare {
+        #[arg(long)]
+        baseline: String,
+        #[arg(long)]
+        candidate: String,
+    },
+    Report {
+        #[arg(long,num_args=1..)]
+        input: Vec<String>,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long,default_value="html",value_parser=["html"])]
+        format: String,
+    },
+}
+#[derive(Args)]
+struct Run {
+    #[arg(long)]
+    label: String,
+    #[arg(long,value_delimiter=',',default_value="hex,fex,box64ec",value_parser=ENGINES)]
+    engines: Vec<String>,
+    #[arg(long,value_delimiter=',',default_value="full",value_parser=["micro","openttd","full"])]
+    suite: Vec<String>,
+    #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u32).range(1..))]
+    iterations: u32,
+    #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+    micro_iterations: Option<u32>,
+    #[arg(long, default_value_t = 12345)]
+    seed: u64,
+    #[arg(long)]
+    cold_and_warm: bool,
+    #[arg(long,default_value_t=360,value_parser=clap::value_parser!(u32).range(1..))]
+    timeout: u32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Build {
+    mode: String,
+    host: String,
+    wine: String,
+    wine_sha256: String,
+    ntdll_sha256: String,
+    qemu_sha256: Option<String>,
+    hex_git: String,
+    compiler: String,
+    config_sha256: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+struct Sample {
+    ticks: Option<u64>,
+    wall_s: f64,
+    user_s: f64,
+    sys_s: f64,
+    peak_rss_kib: i64,
+    exit_code: Option<i32>,
+    hex_counters: BTreeMap<String, u64>,
+    checksum: Option<String>,
+    save: Option<save::State>,
+    save_sha256: Option<String>,
+    failure: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Row {
+    schema: u32,
+    label: String,
+    unix_s: u64,
+    build: Build,
+    engine: String,
+    dll_sha256: Option<String>,
+    workload: String,
+    exe_sha256: String,
+    iteration: u32,
+    position: usize,
+    seed: u64,
+    cache: String,
+    probe: Option<String>,
+    samples: Vec<Sample>,
+    startup_s: Option<f64>,
+    ticks_per_s: Option<f64>,
+    failure: Option<String>,
+}
+struct Lab {
+    root: PathBuf,
+    repo: PathBuf,
+    sys: PathBuf,
+    qemu: PathBuf,
+    hex: PathBuf,
+    build: Build,
+}
+impl Lab {
+    fn new(repo: &Path, custom: Option<&Path>) -> Result<Self> {
+        let root = std::env::current_dir()?;
+        let repo = repo.canonicalize()?;
+        let sys = repo.join(".toolchain/arm64-sysroot");
+        let qemu = repo.join(".toolchain/bin/qemu-aarch64");
+        let hex = custom
+            .map(Path::to_owned)
+            .unwrap_or_else(|| repo.join("target/hex-dll/hex.dll"));
+        let host = output(Command::new("uname").arg("-smr"))?;
+        let mode = match (std::env::consts::ARCH, host.split_whitespace().last()) {
+            ("x86_64", Some("x86_64")) => "diagnostic-qemu",
+            ("aarch64", Some("aarch64")) => "native-arm64",
+            _ => bail!("unsupported host {host}"),
+        };
+        let wine = sys.join("usr/bin/wine");
+        let mut cmd = if mode == "diagnostic-qemu" {
+            let mut c = Command::new(&qemu);
+            c.arg("-L").arg(&sys).arg(&wine);
+            c
+        } else {
+            Command::new(&wine)
+        };
+        let version = output(cmd.arg("--version"))?;
+        ensure!(
+            version == "wine-12.0-rc3 (Hangover)",
+            "unexpected Wine {version}"
+        );
+        let build = Build {
+            mode: mode.into(),
+            host,
+            wine: version,
+            wine_sha256: hash(wine)?,
+            ntdll_sha256: hash(sys.join("usr/lib/wine/aarch64-windows/ntdll.dll"))?,
+            qemu_sha256: (mode == "diagnostic-qemu")
+                .then(|| hash(&qemu))
+                .transpose()?,
+            hex_git: output(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&repo)
+                    .args(["rev-parse", "HEAD"]),
+            )?,
+            compiler: output(
+                Command::new(repo.join(".toolchain/llvm-mingw/bin/x86_64-w64-mingw32-clang"))
+                    .arg("--version"),
+            )?
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .into(),
+            config_sha256: hash("workloads/openttd.cfg")?,
+        };
+        ensure!(
+            build.wine_sha256 == "b51c9870768eb76e1741de2dfc667aaf2a39ef941bfa76ea0a5a5674aaa9d3bf"
+                && build.ntdll_sha256
+                    == "364b432211333ae107a8f34dae2ceed7b4f0385d84800bbbb999d93d83ab5c02",
+            "Wine or ntdll does not match the reference distribution"
+        );
+        Ok(Self {
+            root,
+            repo,
+            sys,
+            qemu,
+            hex,
+            build,
+        })
+    }
+    fn engine(&self, e: &str) -> Result<(PathBuf, String)> {
+        let p = match e {
+            "hex" => self.hex.clone(),
+            "fex" => self.sys.join("usr/lib/wine/aarch64-windows").join(dll(e)),
+            _ => self.root.join(".cache/engines/box64ec/box64ec.dll"),
+        };
+        let bytes =
+            fs::read(&p).with_context(|| format!("{} unavailable at {}", e, p.display()))?;
+        let sha = digest(&bytes);
+        ensure!(
+            match e {
+                "fex" => sha == FEX,
+                "box64ec" => sha == BOX,
+                _ => true,
+            },
+            "unexpected {e} SHA-256 {sha}"
+        );
+        let info = output(
+            Command::new(self.repo.join(".toolchain/llvm-mingw/bin/llvm-readobj"))
+                .args(["--file-headers", "--coff-exports"])
+                .arg(&p),
+        )?;
+        ensure!(
+            info.contains("Machine: IMAGE_FILE_MACHINE_ARM64EC ")
+                && ["BeginSimulation", "DispatchJump", "ProcessInit"]
+                    .iter()
+                    .all(|name| info
+                        .lines()
+                        .any(|l| l.trim().strip_prefix("Name: ") == Some(*name))),
+            "invalid ARM64EC machine or simulator exports"
+        );
+        Ok((p, sha))
+    }
+}
+fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__supervise")) {
+        return runner::supervise();
+    }
+    let cli = Cli::parse();
+    match cli.command {
+        Action::Compare {
+            baseline,
+            candidate,
+        } => report::compare(&baseline, &candidate),
+        Action::Report { input, output, .. } => report::html(&input, &output),
+        a => {
+            let lab = Lab::new(&cli.hex_repo, cli.hex_dll.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&lab.build)?);
+            match a {
+                Action::Check => {
+                    let mut ok = true;
+                    for e in ENGINES {
+                        match lab.engine(e) {
+                            Ok((p, sha)) => println!("OK {e} {sha} {}", p.display()),
+                            Err(err) => {
+                                ok = false;
+                                println!("UNAVAILABLE {e} {err:#}")
+                            }
+                        }
+                    }
+                    ensure!(
+                        hash(lab.repo.join(".cache/openttd/openttd.exe"))? == OTTD,
+                        "OpenTTD mismatch"
+                    );
+                    println!("OK OpenTTD 16.0 {OTTD}");
+                    ensure!(ok, "one or more engines unavailable");
+                    Ok(())
+                }
+                Action::Run(r) => runner::run(lab, r),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
