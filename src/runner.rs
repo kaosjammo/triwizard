@@ -236,8 +236,8 @@ pub(crate) fn verify(log: &str, e: &str, w: &str) -> Result<String> {
         return Ok(NATIVE.into());
     }
     ensure!(
-        seen.len() == 1 && seen.contains(dll(e)),
-        "expected {} alone, saw {seen:?}",
+        loaded && seen.len() == 1 && seen.contains(dll(e)),
+        "expected {expected} with {} alone, saw {seen:?}",
         dll(e)
     );
     Ok(dll(e).into())
@@ -838,7 +838,11 @@ mod tests {
     fn load_probe_requires_exact_candidate_and_no_competitor() {
         let hex = r#"0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00: native"#;
         let fex = r#"0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\libarm64ecfex.dll" at 00: builtin"#;
-        assert_eq!(verify(hex, "hex", "micro").unwrap(), "hex.dll");
+        assert!(verify(hex, "hex", "micro").is_err());
+        let trace = format!("{hex}\n{}", hex.replace("hex.dll", "microbench.exe"));
+        assert_eq!(verify(&trace, "hex", "micro").unwrap(), "hex.dll");
+        assert!(verify(&trace, "hex", "cpu").is_err());
+        assert!(verify(&format!("{trace}\n{fex}"), "hex", "micro").is_err());
         assert!(verify(fex, "hex", "micro").is_err());
         assert!(verify(&format!("{hex}\n{fex}"), "fex", "micro").is_err());
         assert!(verify("could not load hex.dll", "hex", "micro").is_err());

@@ -62,7 +62,7 @@ case "$5" in
                 *) exit 90 ;;
             esac
         elif [[ $5 == *' probe '* ]]; then
-            printf '2.0 0\nTW-OUTPUT\nTRIWIZARD aba8e2f9\nTW-LOG\n0024:trace:loaddll:build_module Loaded L"libarm64ecfex.dll" at 00: builtin\n'
+            printf '2.0 0\nTW-OUTPUT\nTRIWIZARD aba8e2f9\nTW-LOG\n0024:trace:loaddll:build_module Loaded L"libarm64ecfex.dll" at 00: builtin\n0024:trace:loaddll:build_module Loaded L"microbench.exe" at 00: native\n'
         elif [[ $2 == phone ]]; then
             printf '1.0 29\nTW-OUTPUT\nTW-LOG\nexample failure\n'
         else
@@ -76,7 +76,7 @@ esac
     let o = Command::new(env!("CARGO_BIN_EXE_triwizard"))
         .current_dir(&root)
         .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
-        .env("KEY", key)
+        .env("KEY", &key)
         .args([
             "run",
             "--device",
@@ -139,5 +139,32 @@ esac
         .unwrap();
     assert_eq!(wifi["exec_mode"], "android-direct");
     assert!(wifi["failure"].is_null());
+    let direct = Command::new(env!("CARGO_BIN_EXE_triwizard"))
+        .current_dir(&root)
+        .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+        .env("KEY", &key)
+        .args([
+            "run",
+            "--device",
+            "phone",
+            "--android-direct-only",
+            "--engines",
+            "native",
+            "--suite",
+            "cpu",
+            "--iterations",
+            "1",
+            "--label",
+            "direct",
+        ])
+        .output()
+        .unwrap();
+    assert!(!direct.status.success());
+    let row: Value =
+        serde_json::from_str(&fs::read_to_string(root.join("results/direct.jsonl")).unwrap())
+            .unwrap();
+    assert_eq!(row["exec_mode"], "android-direct");
+    assert_eq!(row["probe_sample"]["exit_code"], 126);
+    assert!(row["samples"].as_array().unwrap().is_empty());
     fs::remove_dir_all(root).unwrap();
 }

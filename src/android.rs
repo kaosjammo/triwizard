@@ -274,6 +274,7 @@ impl Bundle {
             "libtalloc.so.2",
             "libandroid-shmem.so",
             "supervise",
+            "libtriwizard_android.so",
         ] {
             b.add(
                 &format!("bin/{tool}"),
@@ -457,6 +458,20 @@ fn engine_path(e: &str) -> &'static str {
     }
 }
 
+fn parse_hex_log(log: &str, s: &mut Sample) {
+    for line in log.lines().filter(|l| l.starts_with("[HEX] ")) {
+        for item in line.split_whitespace() {
+            if let Some((k, v)) = item.split_once('=') {
+                if k == "host_arm64_features" && !v.is_empty() {
+                    s.host_arm64_features = Some(v.into());
+                } else if let Ok(n) = v.parse() {
+                    s.hex_counters.insert(k.into(), n);
+                }
+            }
+        }
+    }
+}
+
 struct Android {
     device: Device,
     build: Build,
@@ -536,15 +551,7 @@ trap - EXIT"
             .max()
             .unwrap_or(0);
         s.energy_mwh = telemetry::energy(&s.telemetry);
-        for line in log.lines().filter(|l| l.starts_with("[HEX] ")) {
-            for item in line.split_whitespace() {
-                if let Some((k, v)) = item.split_once('=')
-                    && let Ok(n) = v.parse()
-                {
-                    s.hex_counters.insert(k.into(), n);
-                }
-            }
-        }
+        parse_hex_log(log, s);
         ensure!(
             s.exit_code == Some(0) && s.wall_s > 0.,
             "{mode} exit {code}: {log}"
@@ -572,8 +579,13 @@ trap - EXIT"
                 }
                 if e.ends_with("profile") {
                     ensure!(
-                        s.hex_counters.get("cntfrq").is_some_and(|v| *v > 0),
-                        "missing timer profile"
+                        s.hex_counters.get("cntfrq").is_some_and(|v| *v > 0)
+                            && s.hex_counters.get("t_exec").is_some_and(|v| *v > 0)
+                            && ["t_dispatch", "t_compile", "t_ec"]
+                                .iter()
+                                .all(|k| s.hex_counters.contains_key(*k))
+                            && s.host_arm64_features.is_some(),
+                        "incomplete timer or host feature profile"
                     );
                 }
             }
@@ -660,8 +672,10 @@ impl Backend for Android {
         );
         let initial = probe && w == "micro";
         let action = if initial { "probe" } else { w };
-        let modes = if initial {
+        let modes = if initial && !r.android_direct_only {
             vec!["android-direct".into(), "android-proot".into()]
+        } else if initial {
+            vec!["android-direct".into()]
         } else {
             vec![self.mode(e)]
         };
@@ -674,7 +688,12 @@ impl Backend for Android {
             );
             self.modes.borrow_mut().insert(e.into(), mode.clone());
             match self.attempt(&cmd, &mode, e, w, s, probe) {
-                Err(err) if initial && mode == "android-direct" && s.exit_code != Some(0) => {
+                Err(err)
+                    if initial
+                        && !r.android_direct_only
+                        && mode == "android-direct"
+                        && s.exit_code != Some(0) =>
+                {
                     let reason = format!("direct probe exit {:?}: {err:#}", s.exit_code);
                     eprintln!("{e} {reason}, trying PRoot");
                     *s = Sample {
@@ -737,6 +756,20 @@ pub fn run(target: &str, r: &Run, file: &Mutex<fs::File>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_includes_non_numeric_features() {
+        let mut sample = Sample::default();
+        parse_hex_log(
+            "[HEX] engine=2 host_arm64_features=lse,lrcpc,crc32\n[HEX] t_exec=987 cntfrq=19200000\nother t_exec=0",
+            &mut sample,
+        );
+        assert_eq!(
+            sample.host_arm64_features.as_deref(),
+            Some("lse,lrcpc,crc32")
+        );
+        assert_eq!(sample.hex_counters["t_exec"], 987);
+        assert_eq!(sample.hex_counters["cntfrq"], 19_200_000);
+    }
     #[test]
     fn fold_and_older_phone() {
         let raw = "List of devices attached\nR5CX1 device usb:2-1 product:q6q model:SM_F956B\n192.168.1.2:5555 device product:star\nemulator-5554 device product:sdk\nother unauthorized\nabc offline\n";

@@ -21,6 +21,12 @@ src=data/data/com.termux/files/usr
 mkdir -p bin
 cp -L "$src/bin/proot" "$src/lib/libtalloc.so.2" "$src/lib/libandroid-shmem.so" "$src/libexec/proot/loader" bin/
 clang -O2 -Wall -Werror -fuse-ld=lld --target=aarch64-linux-gnu --sysroot="$sys" -static ../../scripts/android-supervisor.c -o bin/supervise
+clang -O2 -Wall -Wextra -Werror -shared -fPIC -fuse-ld=lld --target=aarch64-linux-gnu --sysroot="$sys" \
+    -nostdlib -Wl,-z,defs ../../workloads/android_direct_shim.c -lc -ldl -lgcc_s -o bin/libtriwizard_android.so
+readelf -h bin/libtriwizard_android.so | grep 'Machine:.*AArch64'
+for dep in $(readelf -d bin/libtriwizard_android.so | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p'); do
+    test -f "$sys/usr/lib/aarch64-linux-gnu/$dep"
+done
 for file in bin/{proot,loader,libtalloc.so.2,libandroid-shmem.so,supervise}; do
     readelf -h "$file" | grep 'Machine:.*AArch64'
     for dep in $(readelf -d "$file" | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p'); do

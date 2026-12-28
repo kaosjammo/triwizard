@@ -6,7 +6,7 @@ TRIWIZARD compares HEX, FEX and Box64EC against Native ARM64 on the same Hangove
 
 ## Unrooted Android lab
 
-See the [operator guide](docs/android-lab.md) for USB and wireless ADB, incremental deployment, cooldowns, paired gameplay, sustained trials and the ten-lane Fold 6 diagnostic. The [four-engine diagnostic dashboard](reports/lab-qemu.html) uses real Win64 workloads under QEMU. Physical Android execution remains unverified.
+See the [operator guide](docs/android-lab.md) for USB and wireless ADB, incremental deployment, cooldowns, paired gameplay, sustained trials and the ten-lane Fold 6 diagnostic. The [four-engine diagnostic dashboard](reports/lab-qemu.html) uses real Win64 workloads under QEMU. [Six direct probes passed on a physical Galaxy Z Fold 6](docs/fold6-first-results.md). Timed Android trials remain unverified.
 
 ```sh
 cargo build --release --locked

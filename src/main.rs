@@ -170,6 +170,9 @@ struct Run {
     device: Option<String>,
     #[arg(long)]
     parallel_devices: bool,
+    /// Fail a direct probe instead of retrying under PRoot.
+    #[arg(long)]
+    android_direct_only: bool,
     #[arg(long, default_value_t = 34.0)]
     cooldown_temp_c: f64,
     #[arg(long, default_value_t = 180)]
@@ -232,6 +235,8 @@ struct Sample {
     peak_rss_kib: i64,
     exit_code: Option<i32>,
     hex_counters: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_arm64_features: Option<String>,
     checksum: Option<String>,
     save: Option<save::State>,
     save_sha256: Option<String>,

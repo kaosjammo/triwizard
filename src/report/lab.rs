@@ -418,6 +418,61 @@ fn group(out: &mut String, w: &str, cache: &str, rows: &[&Trial]) {
         }
     }
 }
+// An interrupted device run can have a complete set of scheduled rows with
+// no timed sample at all. Show unique probe receipts without ranking them.
+fn probe_evidence(out: &mut String, rows: &[&Trial]) {
+    let mut probes = BTreeMap::new();
+    for t in rows {
+        probes.entry(&t.row.engine).or_insert(&t.probe_sample);
+    }
+    let verified = |s: &Sample| {
+        s.failure.is_none()
+            && s.exit_code == Some(0)
+            && s.checksum.as_deref() == Some(CHECKSUM)
+            && s.load_trace_sha256
+                .as_ref()
+                .is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+    };
+    let passed = probes.values().filter(|s| verified(s)).count();
+    write!(
+        out,
+        "<h3>Untimed microbenchmark probes · {passed}/{} verified</h3>",
+        probes.len()
+    )
+    .unwrap();
+    out.push_str("<p>Fresh Wine prefixes with DLL tracing enabled. Peaks include prefix setup and helper processes. These readings cannot establish a performance ranking.</p><div class='scroll'><table><thead><tr><th>Engine</th><th>Probe</th><th>Peak PSS MiB</th><th>Peak RSS MiB</th><th>Peak CPU/SoC °C</th><th>Peak battery °C</th></tr></thead><tbody>");
+    for (engine, s) in probes {
+        let status = if verified(s) { "PASS" } else { "Unverified" };
+        let memory = || s.telemetry.iter().filter_map(|r| r.memory.as_ref());
+        let pss = memory().map(|m| m.pss_kib).max().map(|v| v as f64 / 1024.);
+        let rss = memory().map(|m| m.rss_kib).max().map(|v| v as f64 / 1024.);
+        let soc = s.telemetry.iter().filter_map(Reading::soc).reduce(f64::max);
+        let battery = s
+            .telemetry
+            .iter()
+            .filter_map(|r| r.battery_c)
+            .reduce(f64::max);
+        write!(
+            out,
+            "<tr><td>{}</td><td>{status}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(engine_label(engine)),
+            display(pss),
+            display(rss),
+            display(soc),
+            display(battery)
+        )
+        .unwrap();
+    }
+    out.push_str("</tbody></table></div>");
+    let errors: std::collections::BTreeSet<_> = rows
+        .iter()
+        .filter_map(|t| t.row.failure.as_deref())
+        .collect();
+    for error in errors {
+        write!(out, "<pre>{}</pre>", esc(error)).unwrap();
+    }
+}
+
 pub fn render(trials: &[Trial]) -> Result<String> {
     let mut panels = BTreeMap::new();
     for t in trials {
@@ -474,6 +529,14 @@ pub fn render(trials: &[Trial]) -> Result<String> {
                 .collect::<Vec<_>>()
                 .join(" ");
             write!(out,"<p>{} {} · {} {} {} · Android {} · kernel {} · {} · {}</p><details><summary>ARM64 instruction features</summary><p>{}</p></details>",prop("manufacturer"),prop("model"),prop("soc"),prop("platform"),prop("hardware"),prop("android"),prop("kernel"),prop("transport"),esc(h["telemetry"]["status"].as_str().unwrap_or("power unknown")),esc(&isa)).unwrap();
+        }
+        if ts.iter().all(|t| t.row.samples.is_empty()) {
+            out.push_str(
+                "<strong>No timed launches recorded. All workloads remain unscored.</strong>",
+            );
+            probe_evidence(&mut out, &ts);
+            out.push_str("</section>");
+            continue;
         }
         let mut groups = BTreeMap::new();
         for t in ts {
@@ -767,6 +830,22 @@ mod tests {
         {
             assert!(panel.contains("unscored") && !panel.contains("100.00</text>"));
         }
+    }
+    #[test]
+    fn interrupted_panel_never_ranks_probes() {
+        let mut t: Trial = serde_json::from_str(
+            include_str!("../../results/lab-network.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        t.row.samples.clear();
+        t.row.failure = Some("connection <lost>".into());
+        let html = render(&[t]).unwrap();
+        assert!(html.contains("No timed launches recorded"));
+        assert!(html.contains("connection &lt;lost&gt;"));
+        assert!(!html.contains("<svg "));
     }
     #[test]
     fn reject_modified_saves_and_unresolved_pairs() {

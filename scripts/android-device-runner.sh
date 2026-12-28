@@ -60,7 +60,6 @@ case "${1:-}" in
             echo "manifest=$(sha256sum "$root/manifest" | cut -d' ' -f1)"
         fi
         sense; exit 0 ;;
-    server) shift; exec "$ld" --library-path "$lib" "$sys/usr/bin/wineserver" "$@" ;;
     run) shift ;;
     *) exit 64 ;;
 esac
@@ -131,8 +130,10 @@ esac
 case "$mode" in
     android-direct)
         export HOME=$lane/home TMPDIR=$lane/tmp WINEPREFIX=$lane/prefix
-        export WINESERVER=$bin/wineserver WINELOADERNOEXEC=1
-        set -- "$ld" --library-path "$lib" "$sys/usr/bin/wine" "$@" ;;
+        export WINESERVER=$bin/wineserver WINELOADERNOEXEC=1 WINELOADER=$sys/usr/bin/wine
+        export TRIWIZARD_FAKE_EXE=$WINELOADER
+        set -- "$ld" --preload "$bin/libtriwizard_android.so" --argv0 "$WINELOADER" \
+            --library-path "$lib:$sys/usr/lib/wine/aarch64-unix" "$WINELOADER" "$@" ;;
     android-proot)
         export HOME=/work/home TMPDIR=/tmp WINEPREFIX=/work/prefix
         export PROOT_TMP_DIR=$lane/tmp PROOT_LOADER=$bin/loader PROOT_NO_SECCOMP=1

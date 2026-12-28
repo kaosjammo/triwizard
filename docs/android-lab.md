@@ -1,6 +1,6 @@
 # Android benchmarking lab
 
-The controller runs on Linux at the root of TRIWIZARD. The phone runs Hangover Wine 12.0-rc3 on ARM64 under the ordinary ADB shell account. **Physical device qualification is outstanding.** The checked-in [replays](../reports/lab-qemu.html) are QEMU diagnostics.
+The controller runs on Linux at the root of TRIWIZARD. The phone runs Hangover Wine 12.0-rc3 on ARM64 under the ordinary ADB shell account. The [first Fold 6 probes](fold6-first-results.md) document partial physical qualification. The checked-in [replays](../reports/lab-qemu.html) are QEMU diagnostics.
 
 ## First connection
 
@@ -66,7 +66,9 @@ Clean refuses a locked lab, removes only the literal owned directory and checks 
 
 A seeded shuffle varies the order per iteration. Each device runs one engine at a time. The controller waits for battery temperature at or below 34 °C and available CPU/SoC sensors at or below 46 °C. Missing battery temperature or excessive heat at timeout fails that trial. Missing SoC sensors leave only the battery gate. The gate runs before each trial, outside the timed pair and sustained loop.
 
-The untimed checksum probe uses `WINEDEBUG=+loaddll` and requires the selected emulator alone for translated runs. The native lane requires the target executable and rejects HEX, FEX, either Box64EC filename and xtajit64.dll. It also probes the selected CPU suite and every requested OpenTTD endpoint before timing them. These extra launches can warm the native prefix and filesystem caches. Each probe records a trace digest. The direct probe invokes glibc's ARM64 loader. If the direct launch fails, the runner creates a fresh prefix and retries under PRoot with private temporary and work directories. JSONL retains the first failure and the selected execution mode. Timed trials never switch modes. A failed checksum, conflicting DLL, unexpected counter, failed save, process timeout or unavailable mode remains a failure. Timeouts use exit code 124. Device and transport failures before a trial can terminate setup with an error.
+The untimed checksum probe uses `WINEDEBUG=+loaddll` and requires the selected emulator alone for translated runs. The native lane requires the target executable and rejects HEX, FEX, either Box64EC filename and xtajit64.dll. It also probes the selected CPU suite and every requested OpenTTD endpoint before timing them. These extra launches can warm the native prefix and filesystem caches. Each probe records a trace digest. The direct probe invokes glibc's ARM64 loader with the manifest-checked `libtriwizard_android.so`. The shim redirects Wine paths and temporary files, uses an abstract Unix socket for the server and loads private PE sections into anonymous memory when executable file mappings fail. Wine resolves its own loader via `realpath` and populates each prefix. Avoid symlinking the shared DLL tree into system32 because prefix setup can remove the link targets.
+
+Use `--android-direct-only` to fail closed for direct measurements. Otherwise, if the direct launch fails, the runner creates a fresh prefix and retries under PRoot with private temporary and work directories. JSONL retains the first failure and the selected execution mode. Timed trials never switch modes. A failed checksum, conflicting DLL, unexpected counter, failed save, process timeout or unavailable mode remains a failure. Timeouts use exit code 124. Device and transport failures before a trial can terminate setup with an error.
 
 ## Power, memory and interpretation
 
