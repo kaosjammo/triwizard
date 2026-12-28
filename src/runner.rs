@@ -284,7 +284,12 @@ impl Lane<'_> {
             .arg(&drive);
         // The sandbox clears the parent environment. Forward only RUNE's
         // explicit controls and check the DLL's effective settings below.
-        const SETTINGS: [(&str, &str); 7] = [
+        const SETTINGS: [(&str, &str); 12] = [
+            ("HEX_V2_HOT", "hot"),
+            ("HEX_V2_CHAIN", "chain"),
+            ("HEX_V2_INLINE_IBC", "ibc"),
+            ("HEX_V2_DEADFLAGS", "deadflags"),
+            ("HEX_V2_TRACE", "trace"),
             ("HEX_CHARM_CHAIN", "chain"),
             ("HEX_CHARM_IBC", "ibc"),
             ("HEX_CHARM_REGPIN", "regpin"),
@@ -295,6 +300,16 @@ impl Lane<'_> {
         ];
         let mut expected = Vec::new();
         if self.e == "hex" {
+            if let Ok(engine) = std::env::var("HEX_ENGINE") {
+                let id = match engine.as_str() {
+                    "stage2" => 0,
+                    "stage3a" => 1,
+                    "v2" => 2,
+                    _ => bail!("unknown HEX_ENGINE"),
+                };
+                c.env("HEX_ENGINE", engine);
+                expected.push(("engine", id));
+            }
             for (name, counter) in SETTINGS {
                 if let Ok(value) = std::env::var(name) {
                     expected.push((counter, value.parse::<u64>()?));
@@ -389,6 +404,21 @@ impl Lane<'_> {
             s.save_sha256 = Some(digest(&bytes));
             s.save = Some(save::parse(&bytes)?);
             save::validate(s.save.as_ref().unwrap(), t)?;
+            if self.e == "hex" && std::env::var("HEX_ENGINE").as_deref() == Ok("v2") && t == 100 {
+                // OpenTTD 16.0, seed 12345, uncompressed exit save. Only
+                // the random ASCII DATE.id may differ from the Stage 2 replay.
+                ensure!(
+                    bytes.len() == 88976 && bytes[50192..50224].iter().all(u8::is_ascii_hexdigit),
+                    "unexpected DATE.id layout"
+                );
+                let normalised = digest(&[&bytes[..50192], &bytes[50224..]].concat());
+                ensure!(
+                    normalised
+                        == "2de427649a0414d6a3482177549284688637fccb72c69715cc7996578afbc5ea",
+                    "save differs outside DATE.id"
+                );
+                s.hex_counters.insert("save_matches_stage2".into(), 1);
+            }
         } else {
             s.checksum = Some(fs::read_to_string(out)?.trim().into());
             ensure!(

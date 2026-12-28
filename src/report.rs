@@ -1,4 +1,5 @@
 use super::*;
+mod rune;
 use crate::stats::{Dataset, Group, Key, valid};
 use std::{collections::BTreeSet, fmt::Write};
 
@@ -436,7 +437,7 @@ fn profile_section(d: &Dataset) -> String {
         )
         .unwrap();
     }
-    out.push_str("</tbody></table></div><p>CNTVCT_EL0 measures elapsed counter ticks summed across threads. EC includes waits until re-entry. The initial file integrity pass precedes dispatch. These shares describe HEX only.</p><details><summary>Profile evidence</summary><pre>");
+    out.push_str("</tbody></table></div><p>CNTVCT_EL0 measures elapsed virtual counter ticks summed across threads. These differ from CPU cycles. EC includes waits until re-entry. The initial file integrity pass precedes dispatch. These shares describe HEX only.</p><details><summary>Profile evidence</summary><pre>");
     for row in &d.rows {
         writeln!(out, "{}", esc(&serde_json::to_string(row).unwrap())).unwrap();
     }
@@ -452,7 +453,17 @@ fn render(data: &[Dataset]) -> Result<String> {
         }
     }
     let mut s = include_str!("dashboard.html").replace("@MODE@", banner(first));
-    let (profiles, timed): (Vec<_>, Vec<_>) = data.iter().partition(|d| profiled(d));
+    let (census, regular): (Vec<_>, Vec<_>) = data.iter().partition(|d| {
+        d.rows
+            .iter()
+            .flat_map(|r| &r.samples)
+            .any(|s| s.hex_counters.get("hot") == Some(&1))
+    });
+    let (profiles, timed): (Vec<_>, Vec<_>) = regular.into_iter().partition(|d| profiled(d));
+    s.push_str(&rune::overview(&timed));
+    for d in census {
+        s.push_str(&rune::census(d));
+    }
     if timed.len() > 1
         && timed
             .iter()
@@ -574,6 +585,12 @@ mod tests {
         let group = d.groups.values().next().unwrap();
         assert_eq!(group.rate, None);
         assert_eq!(group.short, None);
+        r.samples[0].hex_counters.insert("engine".into(), 2);
+        assert!(!valid(&r));
+        r.samples[0]
+            .hex_counters
+            .insert("save_matches_stage2".into(), 1);
+        assert!(valid(&r));
         r.samples[0].save.as_mut().unwrap().indy_sha256.clear();
         assert!(!valid(&r));
     }

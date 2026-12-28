@@ -1,0 +1,13 @@
+OpenTTD 16.0, seed 12345, 100 ticks, exit.sav, 88,976 bytes
+Direct comparison of the final save retained in each prefix against the Stage 2 replay.
+Only DATE.id is omitted, offsets [50192,50224). Each digest below is for the original file.
+SHA-256 of the 88,944 compared bytes in all files  2de427649a0414d6a3482177549284688637fccb72c69715cc7996578afbc5ea
+Stage 2 replay (stage3-reference, iteration 1)  4a909ccf6181d82d8e0c78367636604732bf4e53bfdd6a08a7ad174fe9467c08
+rune-v2-final-persist (iteration 3)  a519abc35578e5ff3a87fa240e3802f38a34f3ce84a0cb03c1d635ee17d67136  0 differences outside DATE.id
+rune-v2-final-chain (iteration 3)  72ab666a81fb42974ce612907848e828ad704b6379fcca13c3ab22bbe7865e0f  0 differences outside DATE.id
+rune-v2-final-ibc (iteration 3)  d27b485edbac1e1e3cfc0b7c3baa3794e45fe613ad681788b2bebfc9a063f903  0 differences outside DATE.id
+rune-v2-final-deadflags (iteration 3)  fed871103de51374e93dce68696c418887225f386bb190472da9a6ba918cfc43  0 differences outside DATE.id
+rune-v2-final-full (iteration 3)  a6ff5fece7b8b87fa961adca0bb292e6f10edf209910d16bdbc9b0bb3a7b1105  0 differences outside DATE.id
+rune-v2-final-bounded16 (iteration 3)  0460f9ae1a5e3ca611e074ed2c4e59fc109a910b15399958f94e6401e287340c  0 differences outside DATE.id
+rune-v2-final-profile (iteration 1)  b40fc71877c03446f551561b770bef3c2de246112f7af2c6b0a6ba2e9a237097  0 differences outside DATE.id
+rune-v2-final-hot (iteration 1)  27e8394457f0ad70f68269cb5d4cd7fa4637ae119f988b2eee353ab423274875  0 differences outside DATE.id

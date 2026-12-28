@@ -86,6 +86,9 @@ pub fn valid(r: &Row) -> bool {
         || r.samples.iter().any(|s| {
             s.failure.is_some()
                 || s.exit_code != Some(0)
+                || (s.ticks == Some(100)
+                    && s.hex_counters.get("engine") == Some(&2)
+                    && s.hex_counters.get("save_matches_stage2") != Some(&1))
                 || s.wall_s <= 0.
                 || s.user_s + s.sys_s <= 0.
                 || s.peak_rss_kib <= 0

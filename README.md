@@ -53,6 +53,22 @@ Labels are write-once. A fresh label avoids overwriting evidence. The combined s
 
 Run `scripts/stage3-ablation.sh <fresh-prefix>` after building the release DLL and TRIWIZARD. The script uses the existing Stage 2 archive as the historical reference and runs eight new HEX configurations sequentially, followed by one separate instrumented configuration. Set `HEX_ROOT` and `HEX_DLL` to select another prepared checkout or a frozen DLL. The OpenTTD pack must already exist under `.cache/grimoires` in that checkout.
 
-The runner forwards only the five `HEX_CHARM_*` switches, `HEX_CODE_CACHE_MB`, `HEX_GRIMOIRE` and `HEX_PROFILE` to HEX. The DLL must confirm requested numeric values in its counters. OpenTTD with a requested pack must report a positive hit count. The unmatched micro executable still pays the cost of opening the configured pack. A user-supplied pack contains executable machine code and must come from a trusted build.
+The Stage 3A script uses the five `HEX_CHARM_*` switches, `HEX_CODE_CACHE_MB`, `HEX_GRIMOIRE` and `HEX_PROFILE`. The DLL must confirm requested numeric values in its counters. OpenTTD with a requested pack must report a positive hit count. The unmatched micro executable still pays the cost of opening the configured pack. A user-supplied pack contains executable machine code and must come from a trusted build.
 
 The optional `--ticks-100-only` flag records one validated 100-tick save per simulation row, with `ticks_100_only: true`. The default still requires both saves. Single-leg trials have no paired startup or ticks-per-second estimate. Reports separate profile evidence from uninstrumented medians. Compare with the HEX rows of the archive when only HEX was rerun. The original three-engine archive remains unchanged.
+
+## RUNE v2
+
+The [v2 dashboard](reports/rune-v2-ablation.html) compares the archived Stage 2 three-engine run and Stage 3A with TRACE against six cumulative configurations of one v2 DLL. The first chart uses warm medians. The switch table reports changes against the previous configuration in dependency order. The timer profile and entry census have separate sections and do not contribute to timed medians.
+
+Build HEX with `scripts/build-dll.sh`, then run these commands in TRIWIZARD. The optional `HEX_DLL` variable selects a frozen release DLL. Allow approximately 35 GiB for the private copies of Wine and the workloads.
+
+```sh
+cargo build --release --locked
+scripts/rune-v2-ablation.sh my-v2
+scripts/rune-v2-report.sh my-v2
+```
+
+The runner forwards `HEX_ENGINE` and the numeric controls `HEX_V2_CHAIN`, `HEX_V2_INLINE_IBC`, `HEX_V2_DEADFLAGS`, `HEX_V2_TRACE`, `HEX_V2_HOT`, `HEX_CODE_CACHE_MB` and `HEX_PROFILE`. The DLL must report the effective values, including engine 2 for v2. Leave these unset when measuring the original Stage 2 DLL, which predates the controls. The v2 runner verifies every 100-tick save against the preserved Stage 2 replay after excluding only the 32 hexadecimal bytes of DATE.id. It records that check in `save_matches_stage2` alongside the DLL counters. The complete raw file digest is retained.
+
+The [HEX prototype report](../hex/docs/rune-v2-prototype.md) covers the register convention, controlled comparisons, OMEN, Wine and the limitations of the QEMU diagnostic.

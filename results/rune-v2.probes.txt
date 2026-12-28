@@ -1,0 +1,34 @@
+Untimed Wine module probes. The runner also checked the effective settings on every measured invocation.
+No FEX or Box64EC module was loaded in any of these probes.
+
+rune-v2-final-persist  417886560869cf1758bd5a19d6d932b5d1df5d4cff7b704e6c0423a730e6d530
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F0CE3530000: native
+[HEX] hot=0 engine=2 chain=0 ibc=0 regpin=1 deadflags=0 trace=0 cache_mb=64 profile=0
+
+rune-v2-final-chain  417886560869cf1758bd5a19d6d932b5d1df5d4cff7b704e6c0423a730e6d530
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006FC989DD0000: native
+[HEX] hot=0 engine=2 chain=1 ibc=0 regpin=1 deadflags=0 trace=0 cache_mb=64 profile=0
+
+rune-v2-final-ibc  417886560869cf1758bd5a19d6d932b5d1df5d4cff7b704e6c0423a730e6d530
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006FAD578E0000: native
+[HEX] hot=0 engine=2 chain=1 ibc=1 regpin=1 deadflags=0 trace=0 cache_mb=64 profile=0
+
+rune-v2-final-deadflags  417886560869cf1758bd5a19d6d932b5d1df5d4cff7b704e6c0423a730e6d530
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F74EDEA0000: native
+[HEX] hot=0 engine=2 chain=1 ibc=1 regpin=1 deadflags=1 trace=0 cache_mb=64 profile=0
+
+rune-v2-final-full  417886560869cf1758bd5a19d6d932b5d1df5d4cff7b704e6c0423a730e6d530
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F1ED6950000: native
+[HEX] hot=0 engine=2 chain=1 ibc=1 regpin=1 deadflags=1 trace=1 cache_mb=64 profile=0
+
+rune-v2-final-bounded16  417886560869cf1758bd5a19d6d932b5d1df5d4cff7b704e6c0423a730e6d530
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006FBA46A30000: native
+[HEX] hot=0 engine=2 chain=1 ibc=1 regpin=1 deadflags=1 trace=1 cache_mb=16 profile=0
+
+rune-v2-final-profile  417886560869cf1758bd5a19d6d932b5d1df5d4cff7b704e6c0423a730e6d530
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F986DBF0000: native
+[HEX] hot=0 engine=2 chain=1 ibc=1 regpin=1 deadflags=1 trace=1 cache_mb=64 profile=1
+
+rune-v2-final-hot  417886560869cf1758bd5a19d6d932b5d1df5d4cff7b704e6c0423a730e6d530
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F6E73380000: native
+[HEX] hot=1 engine=2 chain=1 ibc=1 regpin=1 deadflags=1 trace=1 cache_mb=64 profile=0
