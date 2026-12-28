@@ -27,6 +27,17 @@ fn dll(e: &str) -> &'static str {
         _ => unreachable!(),
     }
 }
+fn recognised_engine(e: &str, sha: &str) -> bool {
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    match e {
+        "fex" => sha == FEX,
+        "box64ec" => sha == BOX,
+        "hex" => sha != FEX && sha != BOX,
+        _ => false,
+    }
+}
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -226,14 +237,7 @@ impl Lab {
         let bytes =
             fs::read(&p).with_context(|| format!("{} unavailable at {}", e, p.display()))?;
         let sha = digest(&bytes);
-        ensure!(
-            match e {
-                "fex" => sha == FEX,
-                "box64ec" => sha == BOX,
-                _ => true,
-            },
-            "unexpected {e} SHA-256 {sha}"
-        );
+        ensure!(recognised_engine(e, &sha), "unexpected {e} SHA-256 {sha}");
         let info = output(
             Command::new(self.repo.join(".toolchain/llvm-mingw/bin/llvm-readobj"))
                 .args(["--file-headers", "--coff-exports"])

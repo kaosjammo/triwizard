@@ -1,0 +1,50 @@
+# TRIWIZARD
+
+TRIWIZARD compares HEX, FEX and Box64EC running identical x86-64 Windows workloads on one ARM64 Hangover Wine distribution. The runner, state checker and reports live in this repository. The mounted HEX checkout supplies read-only inputs.
+
+**The [Stage 2 dashboard](reports/stage2-baseline.html) is a QEMU diagnostic.** Translation costs, instruction ordering and startup costs under QEMU can differ substantially from those on a Snapdragon device. The raw [JSONL](results/stage2-baseline.jsonl) and [load evidence](results/stage2-baseline.probes.txt) accompany it. See [feasibility](docs/feasibility.md) for the Box64EC build, required settings and outstanding device work.
+
+## Quick start
+
+Run from the repository root on Linux with Rust stable supporting edition 2024 and let chains, GNU coreutils, Git, Bubblewrap with PID namespaces, and a prepared HEX input tree. Allow approximately 8 GiB per warm three-engine run or 14 GiB with cold trials. The private copies under `.cache/runs` may be removed after collecting evidence.
+
+The default input tree is `/home/mike/projects/hex`. Supply another with `--hex-repo /path/to/hex`. It must contain the following files and their supporting directories.
+
+| Path relative to HEX | Use |
+| --- | --- |
+| `.toolchain/arm64-sysroot` | Hangover Wine 12.0-rc3, loader, libraries and FEX |
+| `.toolchain/bin/qemu-aarch64` | x86-64 diagnostic host only |
+| `.toolchain/llvm-mingw/bin` | Host-compatible x86_64-w64-mingw32-clang and llvm-readobj |
+| `target/hex-dll/hex.dll` | Candidate, replaceable with `--hex-dll /absolute/path/hex.dll` |
+| `.cache/openttd` | OpenTTD 16.0 Win64, including OpenGFX 8.0 |
+
+Fetch the pinned upstream CI artefact with an authenticated GitHub CLI and unzip. A cached verified ZIP can be reused offline. The binary is excluded from Git.
+
+```sh
+scripts/fetch-box64ec.sh
+cargo build --release --locked
+cargo test --locked
+TW=./target/release/triwizard
+"$TW" check
+"$TW" run --engines hex,fex,box64ec --suite micro,openttd \
+  --iterations 3 --micro-iterations 10 --seed 12345 --label candidate
+"$TW" compare --baseline stage2-baseline --candidate candidate
+"$TW" report --format html --input results/stage2-baseline.jsonl results/candidate.jsonl \
+  --output reports/history.html
+```
+
+Labels are write-once. A fresh label avoids overwriting evidence. The combined suite (`full` or `micro,openttd`) with three iterations defaults to ten micro trials and three simulation pairs per engine. Otherwise `--iterations N` applies to every selected workload. An explicit `--micro-iterations N` always wins. For a short smoke test use `--suite micro --iterations 1`. A Linux ARM64 run can use `--suite full --iterations 10 --cold-and-warm`. The default timeout is 360 seconds per process including server drain. Adjust with `--timeout`.
+
+`check` verifies the Wine version and loader and NTDLL digests, inspects PE machine type and exports, checks pinned FEX, Box64EC and OpenTTD digests, and records the host, compiler, QEMU, repository HEAD and selected HEX digest. A custom HEX build is identified by its bytes. Repository HEAD alone does not establish which sources produced that DLL. Engine selection is verified live by `run`. If Box64EC is unavailable, `check` exits unsuccessfully and a three-engine run records failures for that lane. Explicitly select `--engines hex,fex` to run two.
+
+## Reading a trial
+
+* A run snapshots the Wine tree and DLLs. The diagnostic launcher wraps the ARM64 Wine preloader and server with QEMU inside that copy. The outer filesystem is mounted read-only in each Bubblewrap namespace. Each engine has a separate writable home, prefix and temporary directory. The run never invokes the HEX project’s Wine scripts.
+* A separate Win64 checksum probe uses `WINEDEBUG=+loaddll`. Selection requires the requested DLL and no other recognised emulator in the trace. Timed launches use `WINEDEBUG=-all`. The runner rechecks workload and installed DLL hashes, including after execution for the DLL. A failed probe blocks scoring and leaves a failure row for every scheduled trial.
+* SplitMix64 drives a Fisher–Yates shuffle each iteration. The seed controls ordering. The simulation always uses map seed 12345. Timed workloads run sequentially. Warm trials retain their prefix and disk caches after the probe. With `--cold-and-warm`, a separate cold directory is rebuilt for each invocation, including each half of a simulation pair. Cold time includes Wine prefix initialisation. No host cache flush occurs.
+* The microbenchmark performs two million iterations of unsigned arithmetic, data-dependent branching, indirect calls and SSE2. It builds with `-O2` and a timestamp-free PE header, using only kernel32 for output and process exit. A native x86-64 reference build with `cc -O2 workloads/microbench.c -o .cache/reference` produced `TRIWIZARD aba8e2f9`. Every translated run must print exactly that line and exit successfully.
+* OpenTTD executes `-c C:\ttd\openttd.cfg -x -v null:ticks=N -s null -m null -b 32bpp-simple -G 12345 -g` at 10 then 100 ticks. The null driver internally switches to the null blitter. Sprite fonts avoid the headless font failure. The configuration requests an uncompressed exit save. Each old save is removed before launching. The Rust decoder walks the actual version-368 OTTN chunk boundaries and table headers. It checks both new saves against the same [reference states](docs/feasibility.md#save-validation).
+* JSONL schema 1 uses one row per workload, engine, cache state and iteration. The `samples` array contains one micro launch or two simulation launches, with wall seconds, user and system CPU seconds, peak RSS in KiB, exit code, failure, available HEX counters and checksum or save evidence. A failed probe has no timed samples. A timeout normally returns 124. Missing resource measurements on failed launches are zero and excluded from statistics. Each completed row is flushed. Failure rows are retained and the command exits unsuccessfully if any trial failed.
+* Wall timing starts immediately before Wine launch and ends at the main process exit. The in-namespace supervisor is a Linux child subreaper. It drains Wine helpers, then reads `getrusage(RUSAGE_CHILDREN)`. CPU includes helper shutdown, can exceed wall time and excludes the outer launcher. Peak RSS is the highest individual process high-water mark in the reaped tree. Summing process RSS would count shared pages repeatedly.
+* The dashboard reports median, range, linearly interpolated IQR, MAD and a reproducible percentile interval from 2,000 bootstrap medians. The primary score is 100 × median FEX time / median contestant time for micro or the 100-tick leg. Any failed row disqualifies its group. Comparisons reject differing environments or workloads. Green means lower wall time, red means higher. The command exits unsuccessfully for missing or failed candidate groups. No arbitrary slowdown threshold is imposed. OMEN is a separate suite and is marked UNRUN.
+* Per pair, estimated ticks/s = 90 / (T100 − T10) and fixed cost = T10 − 10 × (T100 − T10) / 90. This intercept includes world creation, save and exit. Aggregation uses the median paired difference, retaining negative deltas, and median paired intercept. Non-positive slopes or negative intercepts are unresolved. Three noisy pairs support an exploratory estimate only. The report shows the number of positive differences alongside it.

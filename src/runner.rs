@@ -410,11 +410,13 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
         })()
         .err()
         .map(|err| format!("probe {err:#}"));
-        eprintln!(
-            "{e} probe {} SHA-256 {}",
-            probe.as_deref().unwrap_or("PASS"),
-            sha.as_deref().unwrap_or("unavailable")
-        );
+        match &probe {
+            Some(reason) => eprintln!("{e} FAIL · {reason}"),
+            None => eprintln!(
+                "{e} probe PASS · SHA-256 {}",
+                sha.as_deref().unwrap_or_default()
+            ),
+        }
         engines.insert(e.clone(), (sha, probe));
     }
     let mut state = r.seed;
@@ -522,6 +524,8 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
             }
         }
     }
+    drop(file);
+    report::summary(&format!("results/{}.jsonl", r.label))?;
     ensure!(failed == 0, "{failed} failed rows retained");
     Ok(())
 }

@@ -56,6 +56,34 @@ fn banner(d: &Dataset) -> &str {
         "NATIVE ARM64"
     }
 }
+pub fn summary(path: &str) -> Result<()> {
+    let d = Dataset::read(path)?;
+    println!("{} · {path}", banner(&d));
+    println!("Median wall seconds · OpenTTD 100 ticks · 95% bootstrap interval");
+    for (k, g) in &d.groups {
+        let span = g
+            .wall
+            .as_ref()
+            .filter(|_| g.passed())
+            .map(|s| {
+                format!(
+                    "{:.3} [{:.3}, {:.3}]  MAD {:.3}",
+                    s.median, s.ci.0, s.ci.1, s.mad
+                )
+            })
+            .unwrap_or_else(|| "unscored".into());
+        println!(
+            "{:<19} {:<5} {:<8} {:<12} {:<36} FEX=100 {}",
+            title(&k.workload),
+            k.cache,
+            name(&k.engine),
+            status(Some(g)),
+            span,
+            pct(d.score(k))
+        );
+    }
+    Ok(())
+}
 fn comparison(a: &Dataset, b: &Dataset) -> Result<String> {
     a.compatible(b)?;
     let mut out = format!(
@@ -224,7 +252,7 @@ fn section(d: &Dataset) -> String {
         for (k, g) in d.groups.iter().filter(|(k, _)| k.workload == "openttd") {
             write!(s,"<tr><td class='{}'>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{} / {}</td></tr>",k.engine,name(&k.engine),k.cache,display(g.short),display(g.score_time()),display(g.startup.filter(|_|g.passed())),display(g.rate.filter(|_|g.passed())),g.resolved,g.good).unwrap();
         }
-        s.push_str("</tbody></table></div><p>Fixed cost includes launch, world generation, exit save and teardown. The paired difference is sensitive to noise. A dash means missing or unresolved.</p>");
+        s.push_str("</tbody></table></div><p>Fixed cost includes launch, world generation and exit save. The paired difference is sensitive to noise. A dash means missing or unresolved.</p>");
     }
     for r in d.rows.iter().filter(|r| !valid(r)) {
         write!(
@@ -283,23 +311,32 @@ fn section(d: &Dataset) -> String {
 }
 fn render(data: &[Dataset]) -> Result<String> {
     let first = data.first().context("no input files")?;
-    for d in data {
-        first.compatible(d)?;
+    for (i, d) in data.iter().enumerate() {
+        for earlier in &data[..i] {
+            earlier.compatible(d)?;
+        }
     }
     let mut s = include_str!("dashboard.html").replace("@MODE@", banner(first));
     for d in data.iter().rev() {
         s.push_str(&section(d));
     }
-    s.push_str("<h2>HEX across commits</h2><div class='grid'>");
+    let mut trends = String::new();
     for k in data
         .iter()
         .flat_map(|d| d.groups.keys())
         .filter(|k| k.engine == "hex")
         .collect::<BTreeSet<_>>()
     {
-        s.push_str(&trend(data, k));
+        trends.push_str(&trend(data, k));
     }
-    s.push_str("</div></main></body></html>");
+    if !trends.is_empty() {
+        write!(
+            s,
+            "<h2>HEX across commits</h2><div class='grid'>{trends}</div>"
+        )
+        .unwrap();
+    }
+    s.push_str("</main></body></html>");
     Ok(s)
 }
 pub fn html(inputs: &[String], path: &Path) -> Result<()> {
@@ -351,6 +388,8 @@ mod tests {
             probe: Some(dll(e).into()),
             samples: vec![Sample {
                 wall_s: time,
+                user_s: time,
+                peak_rss_kib: 1000,
                 exit_code: Some(0),
                 checksum: Some(CHECKSUM.into()),
                 ..Default::default()
@@ -382,6 +421,20 @@ mod tests {
         assert_eq!(d.rows.len(), 1);
         assert!(d.groups.values().next().unwrap().score_time().is_none());
         assert!(Dataset::parse("{}").is_err());
+    }
+    #[test]
+    fn rejects_mislabelled_translator_or_missing_resource_data() {
+        let mut r = example("hex", 1.);
+        assert!(valid(&r));
+        r.dll_sha256 = Some(FEX.into());
+        assert!(!valid(&r));
+        r.dll_sha256 = Some(BOX.into());
+        assert!(!valid(&r));
+        r = example("fex", 1.);
+        r.samples[0].user_s = 0.;
+        assert!(!valid(&r));
+        let h = render(&[dataset(&[example("fex", 1.)]).unwrap()]).unwrap();
+        assert!(!h.contains("HEX across commits"));
     }
     #[test]
     fn regression_direction_and_normalisation() {

@@ -1,0 +1,9 @@
+hex
+fb52f22a053a2a0e8a242695230b5f13129913dc10dea68f547bb8e2f6625e6f
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\hex.dll" at 00006F11270F0000: native
+fex
+f25ef95cb0fb09bfc0b1f803c4fa003459cbf2cc47f44a0fa78cac55587fac92
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\libarm64ecfex.dll" at 00006F0C99740000: builtin
+box64ec
+911c3685f3735f0e11f80bb8517742fa7a01415dad78526ff2b5396f0311c81b
+0024:trace:loaddll:build_module Loaded L"C:\\windows\\system32\\box64ec.dll" at 00006F2446730000: builtin

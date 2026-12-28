@@ -80,10 +80,16 @@ pub fn valid(r: &Row) -> bool {
     if r.failure.is_some()
         || !ENGINES.contains(&r.engine.as_str())
         || r.probe.as_deref() != Some(dll(&r.engine))
-        || r.dll_sha256.as_ref().is_none_or(|s| s.len() != 64)
-        || r.samples
-            .iter()
-            .any(|s| s.failure.is_some() || s.exit_code != Some(0) || s.wall_s <= 0.)
+        || r.dll_sha256
+            .as_ref()
+            .is_none_or(|s| !recognised_engine(&r.engine, s))
+        || r.samples.iter().any(|s| {
+            s.failure.is_some()
+                || s.exit_code != Some(0)
+                || s.wall_s <= 0.
+                || s.user_s + s.sys_s <= 0.
+                || s.peak_rss_kib <= 0
+        })
     {
         return false;
     }
@@ -93,6 +99,7 @@ pub fn valid(r: &Row) -> bool {
             r.exe_sha256 == OTTD
                 && [(a, 10), (b, 100)].into_iter().all(|(s, t)| {
                     s.ticks == Some(t)
+                        && s.save_sha256.as_ref().is_some_and(|h| h.len() == 64)
                         && s.save
                             .as_ref()
                             .is_some_and(|v| save::validate(v, t).is_ok())
@@ -116,7 +123,7 @@ impl Group {
         let rows: Vec<_> = rows.iter().copied().filter(|r| valid(r)).collect();
         let last: Vec<_> = rows.iter().filter_map(|r| r.samples.last()).collect();
         let pairs: Vec<_> = rows.iter().filter(|r| r.samples.len() == 2).collect();
-        // Include negative deltas in the paired median. Dropping them biases throughput upwards.
+        // Include negative deltas in the paired median to avoid selection bias.
         let deltas: Vec<_> = pairs
             .iter()
             .map(|r| r.samples[1].wall_s - r.samples[0].wall_s)
@@ -180,6 +187,7 @@ impl Dataset {
             );
             ensure!(
                 matches!(r.build.mode.as_str(), "diagnostic-qemu" | "native-arm64")
+                    && (r.build.mode == "diagnostic-qemu") == r.build.qemu_sha256.is_some()
                     && ENGINES.contains(&r.engine.as_str())
                     && matches!(r.workload.as_str(), "micro" | "openttd")
                     && matches!(r.cache.as_str(), "cold" | "warm"),
