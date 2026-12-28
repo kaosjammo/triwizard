@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default)]
+    pub network: Option<Network>,
     pub seed: u64,
     pub ticks: u64,
     pub calendar_day: u64,
@@ -13,6 +15,22 @@ pub struct State {
     pub industries: usize,
     pub city_sha256: String,
     pub indy_sha256: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Network {
+    pub width: u64,
+    pub height: u64,
+    pub vehicle_rows: usize,
+    pub road: usize,
+    pub aircraft: usize,
+    #[serde(default)]
+    pub moving_road: usize,
+    #[serde(default)]
+    pub moving_aircraft: usize,
+    pub stations: usize,
+    pub orders: usize,
+    pub cargo_packets: usize,
+    pub vehicles_sha256: String,
 }
 fn take<'a>(s: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
     let (a, b) = s.split_at_checked(n).context("truncated save")?;
@@ -75,7 +93,7 @@ pub fn parse(mut s: &[u8]) -> Result<State> {
             }
             rows.push(take(&mut s, n - 1)?);
         }
-        if kind == 3 {
+        if kind == 3 || kind == 4 {
             ensure!(
                 !rows.is_empty() && tables.insert(tag, rows).is_none(),
                 "empty or duplicate table"
@@ -88,7 +106,60 @@ pub fn parse(mut s: &[u8]) -> Result<State> {
     let city = &table(b"CITY")?[1..];
     let indy = &table(b"INDY")?[1..];
     let count = |rows: &[&[u8]]| rows.iter().filter(|r| !r.is_empty()).count();
+    let network = if let Some(v) = tables.get(b"VEHS".as_slice()) {
+        // v368 sparse table. Read the index, vehicle type and optional struct
+        // markers before common.subtype. Effects and shadows are not vehicles.
+        let (mut road, mut aircraft) = (0, 0);
+        let (mut moving_road, mut moving_aircraft) = (0, 0);
+        for &r in &v[1..] {
+            let mut row = r;
+            gamma(&mut row)?;
+            let ty = num(&mut row, 1)?;
+            if ty == 1 || ty == 3 {
+                for _ in 0..ty {
+                    ensure!(gamma(&mut row)? == 0, "unexpected vehicle branch");
+                }
+                ensure!(
+                    gamma(&mut row)? == 1 && gamma(&mut row)? == 1,
+                    "missing vehicle record"
+                );
+                let subtype = num(&mut row, 1)?;
+                // Common.next, name, unit number, owner, tile, destination,
+                // x/y/z, direction, sprite, engine and cur_speed (v368).
+                take(&mut row, 4)?;
+                let name_len = gamma(&mut row)?;
+                take(&mut row, name_len)?;
+                take(&mut row, 2 + 1 + 5 * 4 + 1 + 1 + 2)?;
+                let moving = usize::from(num(&mut row, 2)? > 0);
+                if ty == 1 && subtype & 1 != 0 {
+                    moving_road += moving;
+                    road += 1;
+                }
+                if ty == 3 && subtype < 4 {
+                    moving_aircraft += moving;
+                    aircraft += 1;
+                }
+            }
+        }
+        let records = |key: &[u8]| tables.get(key).map_or(0, |t| count(&t[1..]));
+        Some(Network {
+            width: field(table(b"MAPS")?, b"dim_x")?,
+            height: field(table(b"MAPS")?, b"dim_y")?,
+            vehicle_rows: v.len() - 1,
+            road,
+            aircraft,
+            moving_road,
+            moving_aircraft,
+            stations: records(b"STNN"),
+            orders: records(b"ORDL"),
+            cargo_packets: records(b"CAPA"),
+            vehicles_sha256: crate::digest(&v[1..].concat()),
+        })
+    } else {
+        None
+    };
     Ok(State {
+        network,
         seed: field(table(b"PATS")?, b"game_creation.generation_seed")?,
         ticks: field(date, b"tick_counter")?,
         calendar_day: field(date, b"date")?,
@@ -127,9 +198,69 @@ pub fn validate(s: &State, ticks: u64) -> Result<()> {
     Ok(())
 }
 
+pub const BUSY: &str = "c93a0071e99559d9f8946bb9cbc8aa6f3a247df2b096c32d979c7322884ac807";
+pub fn reference(t: u64) -> Result<String> {
+    Ok(match t {
+        10 => "4d652610a83d670e916d41914b6e16988245f261084d21dccbd3a12210d366a5",
+        20 => "6966b4f7c4df29b9cc018029a0975ca7c475126bfd6cb6c6b21468b7ba16c27b",
+        200 => "f9cbd8e43b498455f57c3092468d8eea6e8a39fb72a5b57cfade1573125152ea",
+        500 => "42914d48ddb1bb770cfab6a8dfceb85c8b023c591eb10c83ca6acaf4fd76b9ff",
+        5000 => "255f677161d63a7c6f57fa7b7fbceabc8fede6e63341d632c51f7a18e756995d",
+        _ => return crate::hash(format!(".cache/reference-games/{t}.sav")),
+    }
+    .into())
+}
+pub fn check_busy(s: &crate::Sample, t: u64) -> Result<()> {
+    let state = s.save.as_ref().context("missing state")?;
+    let n = state.network.as_ref().context("missing VEHS")?;
+    ensure!(
+        state.ticks.checked_sub(10280) == Some(t)
+            && n.road > 0
+            && n.aircraft > 0
+            && n.stations > 0
+            && state.towns > 0
+            && state.industries > 0,
+        "inactive or wrong tick"
+    );
+    ensure!(
+        s.save_sha256.as_deref() == Some(reference(t)?.as_str()),
+        "full save differs at {t} ticks"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_network_excludes_effects_and_aircraft_parts() {
+        let bytes = include_bytes!("../fixtures/openttd/busy-network.sav");
+        assert_eq!(crate::digest(bytes), BUSY);
+        let state = parse(bytes).unwrap();
+        let n = state.network.unwrap();
+        assert_eq!((n.moving_road, n.moving_aircraft), (32, 18));
+        assert_eq!(
+            (
+                n.width,
+                n.height,
+                state.ticks,
+                state.towns,
+                state.industries
+            ),
+            (128, 128, 10280, 13, 11)
+        );
+        assert_eq!(
+            (
+                n.vehicle_rows,
+                n.road,
+                n.aircraft,
+                n.stations,
+                n.orders,
+                n.cargo_packets
+            ),
+            (118, 36, 20, 34, 56, 159)
+        );
+    }
     fn fixture() -> Vec<u8> {
         let mut out = b"OTTN\x01\x70\0\0".to_vec();
         fn table(out: &mut Vec<u8>, tag: &[u8], rows: &[&[u8]]) {

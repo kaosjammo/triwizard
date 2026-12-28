@@ -1,7 +1,10 @@
+mod android;
+mod experiment;
 mod report;
 mod runner;
 mod save;
 mod stats;
+mod telemetry;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -17,6 +20,7 @@ use std::{
 const BOX: &str = "16efb02c7c16982541886158e2de7e0990500788fd46da0338e12aab2a51594b";
 const FEX: &str = "c374dbee9a58cdb4ce9f727b0d7af9269e6043fdb0f7f4e1608a797cd7af7cf0";
 const OTTD: &str = "90c82ddd0136088cd705c95cbe3e249dd9455a5a2fc142693286e23b118e0af7";
+const CPU_SUM: &str = "TRIWIZARD 50cd7709";
 const CHECKSUM: &str = "TRIWIZARD aba8e2f9";
 const ENGINES: [&str; 3] = ["hex", "fex", "box64ec"];
 fn dll(e: &str) -> &'static str {
@@ -71,6 +75,22 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     Check,
+    Devices {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    Deploy {
+        #[arg(long)]
+        device: String,
+        #[arg(long)]
+        include_stage2: bool,
+    },
+    Clean {
+        #[arg(long)]
+        device: String,
+    },
     Run(Run),
     Compare {
         #[arg(long)]
@@ -89,11 +109,23 @@ enum Action {
 }
 #[derive(Args)]
 struct Run {
-    #[arg(long)]
+    #[arg(long,default_value_t=format!("lab-{}",runner::now()))]
     label: String,
+    #[arg(long)]
+    device: Option<String>,
+    #[arg(long)]
+    parallel_devices: bool,
+    #[arg(long, default_value_t = 34.0)]
+    cooldown_temp_c: f64,
+    #[arg(long, default_value_t = 180)]
+    cooldown_timeout_s: u64,
+    #[arg(long,default_value_t=15,value_parser=clap::value_parser!(u32).range(1..))]
+    sustained_mins: u32,
+    #[arg(long,value_parser=clap::value_parser!(u64).range(21..=2147483647))]
+    ticks: Option<u64>,
     #[arg(long,value_delimiter=',',default_value="hex,fex,box64ec",value_parser=ENGINES)]
     engines: Vec<String>,
-    #[arg(long,value_delimiter=',',default_value="full",value_parser=["micro","openttd","full"])]
+    #[arg(long,value_delimiter=',',default_value="full",value_parser=["micro","openttd","full","cpu","startup","gameplay","sustained","bottleneck","openttd-startup","openttd-gameplay","openttd-sustained"])]
     suite: Vec<String>,
     #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u32).range(1..))]
     iterations: u32,
@@ -123,6 +155,14 @@ struct Build {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 struct Sample {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    elapsed_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    telemetry: Vec<telemetry::Reading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    energy_mwh: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direct_failure: Option<String>,
     ticks: Option<u64>,
     wall_s: f64,
     user_s: f64,
@@ -266,6 +306,9 @@ fn main() -> Result<()> {
     }
     let cli = Cli::parse();
     match cli.command {
+        Action::Devices { all, json } => android::devices(all, json),
+        Action::Clean { device } => android::clean(&device),
+        Action::Run(r) if r.device.is_some() => experiment::run(None, r, &cli.hex_repo),
         Action::Compare {
             baseline,
             candidate,
@@ -275,6 +318,10 @@ fn main() -> Result<()> {
             let lab = Lab::new(&cli.hex_repo, cli.hex_dll.as_deref())?;
             println!("{}", serde_json::to_string_pretty(&lab.build)?);
             match a {
+                Action::Deploy {
+                    device,
+                    include_stage2,
+                } => android::deploy(lab, &device, include_stage2),
                 Action::Check => {
                     let mut ok = true;
                     for e in ENGINES {
@@ -294,7 +341,17 @@ fn main() -> Result<()> {
                     ensure!(ok, "one or more engines unavailable");
                     Ok(())
                 }
-                Action::Run(r) => runner::run(lab, r),
+                Action::Run(r) if r.suite.iter().any(|s| s == "openttd") => {
+                    ensure!(
+                        r.device.is_none()
+                            && r.suite
+                                .iter()
+                                .all(|s| matches!(s.as_str(), "micro" | "openttd")),
+                        "legacy openttd runs only on the host"
+                    );
+                    runner::run(lab, r)
+                }
+                Action::Run(r) => experiment::run(Some(lab), r, &cli.hex_repo),
                 _ => unreachable!(),
             }
         }

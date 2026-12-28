@@ -60,7 +60,7 @@ pub fn supervise() -> Result<()> {
     std::process::exit(status.code().unwrap_or(125))
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -82,6 +82,7 @@ fn script(p: PathBuf, body: &str) -> Result<()> {
     Ok(())
 }
 fn prepare(lab: &Lab, base: &Path) -> Result<String> {
+    fs::copy(std::env::current_exe()?, base.join("supervisor"))?;
     let sys = base.join("sys");
     copy_tree(&lab.sys, &sys)?;
     if lab.build.qemu_sha256.is_some() {
@@ -113,9 +114,28 @@ fn prepare(lab: &Lab, base: &Path) -> Result<String> {
             && hash(sys.join("usr/lib/wine/aarch64-windows/ntdll.dll"))? == lab.build.ntdll_sha256,
         "Wine changed"
     );
+    let exe = compile(lab, base, "microbench")?;
+    fs::copy(
+        compile(lab, base, "bench_suite")?,
+        base.join("bench_suite.exe"),
+    )?;
+    fs::copy(&exe, base.join("microbench.exe"))?;
+    hash(exe)
+}
+pub(crate) fn compile(lab: &Lab, base: &Path, name: &str) -> Result<PathBuf> {
     let work = lab.root.join(".cache/workloads");
     fs::create_dir_all(&work)?;
-    let exe = work.join("microbench.exe");
+    let exe = work.join(format!("{name}.exe"));
+    let stamp = work.join(format!("{name}.stamp"));
+    let key = format!(
+        "{} {} {}",
+        lab.build.compiler,
+        hash(format!("workloads/{name}.c"))?,
+        digest(include_bytes!("runner.rs"))
+    );
+    if exe.is_file() && fs::read_to_string(&stamp).ok() == Some(format!("{key} {}", hash(&exe)?)) {
+        return Ok(exe);
+    }
     output(
         Command::new(
             lab.repo
@@ -126,16 +146,16 @@ fn prepare(lab: &Lab, base: &Path) -> Result<String> {
             "-O2",
             "-nostdlib",
             "-Wl,-e,entry,--no-insert-timestamp",
-            "workloads/microbench.c",
+            &format!("workloads/{name}.c"),
             "-lkernel32",
             "-o",
         ])
         .arg(&exe),
     )?;
-    fs::copy(&exe, base.join("microbench.exe"))?;
-    hash(exe)
+    fs::write(stamp, format!("{key} {}", hash(&exe)?))?;
+    Ok(exe)
 }
-fn verify(log: &str, e: &str) -> Result<String> {
+pub(crate) fn verify(log: &str, e: &str) -> Result<String> {
     let mut seen = std::collections::BTreeSet::new();
     for line in log
         .lines()
@@ -162,7 +182,7 @@ fn verify(log: &str, e: &str) -> Result<String> {
     );
     Ok(dll(e).into())
 }
-fn shuffle(v: &mut [String], state: &mut u64) {
+pub(crate) fn shuffle(v: &mut [String], state: &mut u64) {
     // SplitMix64 plus Fisher-Yates. Seed zero is valid.
     for i in (1..v.len()).rev() {
         *state = state.wrapping_add(0x9e3779b97f4a7c15);
@@ -199,11 +219,25 @@ impl Lane<'_> {
             self.base.join("microbench.exe"),
             self.drive().join("microbench.exe"),
         )?;
+        fs::copy(
+            self.base.join("bench_suite.exe"),
+            self.drive().join("bench_suite.exe"),
+        )?;
         if ttd {
             copy_tree(
                 &self.lab.repo.join(".cache/openttd"),
                 &self.drive().join("ttd"),
             )?;
+            if self.base.join("busy-network.sav").exists() {
+                fs::copy(
+                    self.base.join("busy-network.sav"),
+                    self.drive().join("ttd/busy-network.sav"),
+                )?;
+                copy_tree(
+                    Path::new("fixtures/openttd/idle"),
+                    &self.drive().join("ttd/ai/idle"),
+                )?;
+            }
             fs::copy(
                 "workloads/openttd.cfg",
                 self.drive().join("ttd/openttd.cfg"),
@@ -211,11 +245,18 @@ impl Lane<'_> {
         }
         Ok(())
     }
-    fn measure(&self, s: &mut Sample, probe: bool, exe_sha: &str) -> Result<()> {
+    fn measure(&self, s: &mut Sample, probe: bool, exe_sha: &str, workload: &str) -> Result<()> {
         let drive = self.drive();
         let save_path = drive.join("ttd/save/autosave/exit.sav");
-        let mut args = vec![r"C:\microbench.exe".to_owned()];
-        let mut exe = drive.join("microbench.exe");
+        let busy = workload.starts_with("openttd-");
+        let cpu = workload == "cpu";
+        let bin = if cpu {
+            "bench_suite.exe"
+        } else {
+            "microbench.exe"
+        };
+        let mut args = vec![format!(r"C:\{bin}")];
+        let mut exe = drive.join(bin);
         if let Some(t) = s.ticks {
             if save_path.exists() {
                 fs::remove_file(&save_path)?;
@@ -244,6 +285,14 @@ impl Lane<'_> {
             ]
             .map(String::from)
             .to_vec();
+            if busy {
+                ensure!(
+                    hash(drive.join("ttd/busy-network.sav"))? == save::BUSY,
+                    "fixture changed"
+                );
+                args.truncate(args.len() - 3);
+                args.extend(["-g".into(), r"C:\ttd\busy-network.sav".into()]);
+            }
         }
         ensure!(hash(exe)? == exe_sha, "workload hash mismatch");
         let installed = drive.join("windows/system32").join(dll(self.e));
@@ -300,7 +349,10 @@ impl Lane<'_> {
         ];
         let mut expected = Vec::new();
         if self.e == "hex" {
-            if let Ok(engine) = std::env::var("HEX_ENGINE") {
+            if self.base.join("busy-network.sav").exists() {
+                c.env("HEX_ENGINE", "v2");
+                expected.push(("engine", 2));
+            } else if let Ok(engine) = std::env::var("HEX_ENGINE") {
                 let id = match engine.as_str() {
                     "stage2" => 0,
                     "stage3a" => 1,
@@ -310,14 +362,16 @@ impl Lane<'_> {
                 c.env("HEX_ENGINE", engine);
                 expected.push(("engine", id));
             }
-            for (name, counter) in SETTINGS {
-                if let Ok(value) = std::env::var(name) {
-                    expected.push((counter, value.parse::<u64>()?));
-                    c.env(name, value);
+            if !self.base.join("busy-network.sav").exists() {
+                for (name, counter) in SETTINGS {
+                    if let Ok(value) = std::env::var(name) {
+                        expected.push((counter, value.parse::<u64>()?));
+                        c.env(name, value);
+                    }
                 }
-            }
-            if let Some(path) = std::env::var_os("HEX_GRIMOIRE") {
-                c.env("HEX_GRIMOIRE", path);
+                if let Some(path) = std::env::var_os("HEX_GRIMOIRE") {
+                    c.env("HEX_GRIMOIRE", path);
+                }
             }
         }
         if self.lab.build.qemu_sha256.is_some() {
@@ -329,7 +383,7 @@ impl Lane<'_> {
         if receipt.exists() {
             fs::remove_file(&receipt)?;
         }
-        c.arg(std::env::current_exe()?)
+        c.arg(self.base.join("supervisor"))
             .arg("__supervise")
             .arg(&receipt)
             .arg(self.base.join("launch"))
@@ -390,7 +444,7 @@ impl Lane<'_> {
                 "HEX did not confirm {key}={value}"
             );
         }
-        if self.e == "hex" && s.ticks.is_some() && std::env::var_os("HEX_GRIMOIRE").is_some() {
+        if self.e == "hex" && workload == "openttd" && std::env::var_os("HEX_GRIMOIRE").is_some() {
             ensure!(
                 s.hex_counters.get("grimoire_hits").is_some_and(|n| *n > 0),
                 "no HEXPACK hits"
@@ -403,6 +457,9 @@ impl Lane<'_> {
             let bytes = fs::read(save_path).context("missing exit.sav")?;
             s.save_sha256 = Some(digest(&bytes));
             s.save = Some(save::parse(&bytes)?);
+            if busy {
+                return save::check_busy(s, t);
+            }
             save::validate(s.save.as_ref().unwrap(), t)?;
             if self.e == "hex" && std::env::var("HEX_ENGINE").as_deref() == Ok("v2") && t == 100 {
                 // OpenTTD 16.0, seed 12345, uncompressed exit save. Only
@@ -422,7 +479,7 @@ impl Lane<'_> {
         } else {
             s.checksum = Some(fs::read_to_string(out)?.trim().into());
             ensure!(
-                s.checksum.as_deref() == Some(CHECKSUM),
+                s.checksum.as_deref() == Some(if cpu { CPU_SUM } else { CHECKSUM }),
                 "micro checksum mismatch"
             );
         }
@@ -470,7 +527,7 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
                 timeout: r.timeout,
             };
             lane.init(has("openttd"))?;
-            lane.measure(&mut Sample::default(), true, &micro)?;
+            lane.measure(&mut Sample::default(), true, &micro, "micro")?;
             Ok(())
         })()
         .err()
@@ -559,7 +616,7 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
                                 if cache == "cold" {
                                     lane.init(w == "openttd")?;
                                 }
-                                lane.measure(&mut s, false, &row.exe_sha256)
+                                lane.measure(&mut s, false, &row.exe_sha256, w)
                             })();
                             if let Err(err) = result {
                                 s.failure = Some(format!("{err:#}"));
@@ -596,6 +653,68 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
     report::summary(&format!("results/{}.jsonl", r.label))?;
     ensure!(failed == 0, "{failed} failed rows retained");
     Ok(())
+}
+
+pub struct Host {
+    lab: Lab,
+    base: PathBuf,
+    hashes: BTreeMap<String, String>,
+}
+impl Host {
+    pub fn new(lab: Lab, r: &Run) -> Result<Self> {
+        let base = lab
+            .root
+            .join(format!(".cache/runs/{}-{}", r.label, std::process::id()));
+        fs::create_dir_all(&base)?;
+        let mut hashes = BTreeMap::new();
+        hashes.insert("micro".into(), prepare(&lab, &base)?);
+        hashes.insert("cpu".into(), hash(base.join("bench_suite.exe"))?);
+        fs::copy(
+            "fixtures/openttd/busy-network.sav",
+            base.join("busy-network.sav"),
+        )?;
+        for e in &r.engines {
+            match lab.engine(e) {
+                Ok((p, h)) => {
+                    fs::copy(p, base.join(dll(e)))?;
+                    hashes.insert(e.clone(), h);
+                }
+                Err(err) => eprintln!("{e} unavailable: {err:#}"),
+            }
+        }
+        Ok(Self { lab, base, hashes })
+    }
+}
+impl experiment::Backend for Host {
+    fn build(&self) -> &Build {
+        &self.lab.build
+    }
+    fn hash(&self, key: &str) -> Option<String> {
+        self.hashes.get(key).cloned()
+    }
+    fn launch(
+        &self,
+        r: &Run,
+        e: &str,
+        cache: &str,
+        w: &str,
+        s: &mut Sample,
+        probe: bool,
+    ) -> Result<()> {
+        let sha = self.hashes.get(e).context("missing emulator")?;
+        let lane = Lane {
+            lab: &self.lab,
+            base: &self.base,
+            dir: self.base.join(format!("{e}-{cache}")),
+            e,
+            sha,
+            timeout: r.timeout,
+        };
+        if probe || cache == "cold" {
+            lane.init(true)?;
+        }
+        lane.measure(s, probe, self.hashes.get(w).map_or(OTTD, String::as_str), w)
+    }
 }
 
 #[cfg(test)]

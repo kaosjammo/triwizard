@@ -4,6 +4,21 @@ TRIWIZARD compares HEX, FEX and Box64EC running identical x86-64 Windows workloa
 
 **The [Stage 2 dashboard](reports/stage2-baseline.html) is a QEMU diagnostic.** Translation costs, instruction ordering and startup costs under QEMU can differ substantially from those on a Snapdragon device. The raw [JSONL](results/stage2-baseline.jsonl) and [load evidence](results/stage2-baseline.probes.txt) accompany it. See [feasibility](docs/feasibility.md) for the Box64EC build, required settings and outstanding device work.
 
+## Unrooted Android lab
+
+See the [operator guide](docs/android-lab.md) for USB and wireless ADB, incremental deployment, cooldowns, paired gameplay, sustained trials and the nine-engine Fold diagnostic. The [three-engine diagnostic dashboard](reports/lab-qemu.html) uses real Win64 workloads under QEMU. Physical Android execution remains unverified.
+
+```sh
+cargo build --release --locked
+TW=./target/release/triwizard
+"$TW" devices --json
+"$TW" deploy --device all --include-stage2
+"$TW" run --device all --suite bottleneck --iterations 1 --label fold-first
+"$TW" report --input fold-first --output reports/fold-first.html
+```
+
+Use `--device SERIAL` to limit operations to one handset. The lab stores device files under `/data/local/tmp/triwizard/`. The new schema 2 suites use a pinned network with 56 transport vehicles and an independently checked CPU workload. Run `--suite startup,gameplay,cpu` without a device for a host diagnostic. The original schema 1 ablations and comparison commands remain available below.
+
 ## Quick start
 
 Run from the repository root on Linux with Rust stable supporting edition 2024 and let chains, GNU coreutils, Git, Bubblewrap with PID namespaces, and a prepared HEX input tree. Allow approximately 8 GiB per warm three-engine run or 14 GiB with cold trials. The private copies under `.cache/runs` may be removed after collecting evidence.
@@ -33,11 +48,11 @@ TW=./target/release/triwizard
   --output reports/history.html
 ```
 
-Labels are write-once. A fresh label avoids overwriting evidence. The combined suite (`full` or `micro,openttd`) with three iterations defaults to ten micro trials and three simulation pairs per engine. Otherwise `--iterations N` applies to every selected workload. An explicit `--micro-iterations N` always wins. For a short smoke test use `--suite micro --iterations 1`. A Linux ARM64 run can use `--suite full --iterations 10 --cold-and-warm`. The default timeout is 360 seconds per process including server drain. Adjust with `--timeout`.
+Labels are write-once. A fresh label avoids overwriting evidence. The legacy combined suite (`micro,openttd`) with three iterations defaults to ten micro trials and three simulation pairs per engine. Otherwise `--iterations N` applies to every selected workload. An explicit `--micro-iterations N` always wins. For a short smoke test use `--suite micro --iterations 1`. The new `full` suite includes sustained runs of 15 minutes per engine per iteration by default. The default timeout is 360 seconds per process including server drain. Adjust with `--timeout`.
 
 `check` verifies the Wine version and loader and NTDLL digests, inspects PE machine type and exports, checks pinned FEX, Box64EC and OpenTTD digests, and records the host, compiler, QEMU, repository HEAD and selected HEX digest. A custom HEX build is identified by its bytes. Repository HEAD alone does not establish which sources produced that DLL. Engine selection is verified live by `run`. If Box64EC is unavailable, `check` exits unsuccessfully and a three-engine run records failures for that lane. Explicitly select `--engines hex,fex` to run two.
 
-## Reading a trial
+## Reading a legacy trial
 
 * A run snapshots the Wine tree and DLLs. The diagnostic launcher wraps the ARM64 Wine preloader and server with QEMU inside that copy. The outer filesystem is mounted read-only in each Bubblewrap namespace. Each engine has a separate writable home, prefix and temporary directory. The run never invokes the HEX project’s Wine scripts.
 * A separate Win64 checksum probe uses `WINEDEBUG=+loaddll`. Selection requires the requested DLL and no other recognised emulator in the trace. Timed launches use `WINEDEBUG=-all`. The runner rechecks workload and installed DLL hashes, including after execution for the DLL. A failed probe blocks scoring and leaves a failure row for every scheduled trial.

@@ -1,3 +1,4 @@
+mod lab;
 use super::*;
 mod rune;
 use crate::stats::{Dataset, Group, Key, valid};
@@ -501,12 +502,40 @@ fn render(data: &[Dataset]) -> Result<String> {
     Ok(s)
 }
 pub fn html(inputs: &[String], path: &Path) -> Result<()> {
-    let mut data: Vec<_> = inputs
-        .iter()
-        .map(|s| Dataset::read(s))
-        .collect::<Result<_>>()?;
+    let mut trials = vec![];
+    let mut data = vec![];
+    for input in inputs {
+        let path = if Path::new(input).is_file() {
+            PathBuf::from(input)
+        } else {
+            PathBuf::from(format!("results/{input}.jsonl"))
+        };
+        let raw = fs::read_to_string(path)?;
+        let first: serde_json::Value =
+            serde_json::from_str(raw.lines().next().context("empty dataset")?)?;
+        if first["schema"] == 2 {
+            for line in raw.lines() {
+                trials.push(serde_json::from_str(line)?);
+            }
+        } else {
+            data.push(Dataset::parse(&raw)?);
+        }
+    }
     data.sort_by_key(|d| d.first().unix_s);
-    let html = render(&data)?;
+    let html = if trials.is_empty() {
+        render(&data)?
+    } else {
+        let mut html = lab::render(&trials)?;
+        for archive in data {
+            let extra = format!(
+                "<section><b>Legacy archive · {}</b>{}</section>",
+                banner(&archive),
+                section(&archive)
+            );
+            html.insert_str(html.rfind("</main>").unwrap(), &extra);
+        }
+        html
+    };
     if let Some(p) = path.parent() {
         fs::create_dir_all(p)?;
     }
