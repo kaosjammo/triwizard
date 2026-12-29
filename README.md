@@ -1,110 +1,113 @@
 # TRIWIZARD
 
-TRIWIZARD compares HEX, FEX and Box64EC against Native ARM64 on the same Hangover Wine 12.0-rc3 distribution. Translators run identical Windows x86-64 executables. The native reference runs equivalent Windows ARM64 builds. The runner, state checker and reports live in this repository. The mounted HEX checkout supplies read-only inputs.
+TRIWIZARD is a reproducible benchmarking and hardware-forensics harness for comparing Windows x86-64 → ARM64EC binary translators under [Hangover Wine 12.0-rc3](https://github.com/AndreRH/hangover) on physical Android hardware (and diagnostic Linux x86-64 QEMU).
 
-**The [Stage 2 dashboard](reports/stage2-baseline.html) is a QEMU diagnostic.** Translation costs, instruction ordering and startup costs under QEMU can differ substantially from those on a Snapdragon device. The raw [JSONL](results/stage2-baseline.jsonl) and [load evidence](results/stage2-baseline.probes.txt) accompany it. See [feasibility](docs/feasibility.md) for the Box64EC build, required settings and outstanding device work.
+It measures four contenders against a paired Native Windows ARM64 reference:
 
-## Unrooted Android lab
+- **Native ARM64** (`native-arm64-wine`) — official Windows ARM64 builds running directly in Hangover Wine with zero translator DLLs loaded
+- **[HEX](https://github.com/kaosjammo/hex)** (`hex.dll`, RUNE v2 default and legacy Stage 3A)
+- **FEX-Emu ARM64EC** (`libarm64ecfex.dll`, both `FEX_TSOENABLED=1` and `FEX_TSOENABLED=0`)
+- **Box64EC** (`box64ec.dll`)
 
-See the [operator guide](docs/android-lab.md) for USB and wireless ADB, incremental deployment, cooldowns, paired gameplay, sustained trials and the ten-lane Fold 6 diagnostic. The [four-engine diagnostic dashboard](reports/lab-qemu.html) uses real Win64 workloads under QEMU. [Six direct probes passed on a physical Galaxy Z Fold 6](docs/fold6-first-results.md). Timed Android trials remain unverified.
+Every timed run is gated by untimed `WINEDEBUG=+loaddll` DLL verification, deterministic stdout checksums, or full canonical OpenTTD 16.0 exit-save verification against an independent native oracle. Failed runs are retained in the JSONL record and excluded from rankings.
 
-```sh
-cargo build --release --locked
-TW=./target/release/triwizard
-"$TW" check
-"$TW" devices --json
-"$TW" deploy --device all --include-stage2
-"$TW" run --device all --engines native,hex,fex,box64ec --suite micro --iterations 1 --label fold-smoke
-"$TW" run --device all --suite bottleneck --iterations 1 --label fold-first
-"$TW" report --input fold-smoke fold-first --output reports/fold-first.html
-```
+## Physical Android architecture
 
-Use `--device SERIAL` to limit operations to one handset. The lab stores device files under `/data/local/tmp/triwizard/`. The new schema 2 suites use a pinned network with 56 transport vehicles and an independently checked CPU workload. Run `--suite startup,gameplay,cpu` without a device for a host diagnostic. The original schema 1 ablations and comparison commands remain available below.
+Physical handsets run unrooted over standard ADB (`shell` UID 2000), isolated inside `/data/local/tmp/triwizard`:
 
-## Native ARM64 reference
+- **Execution mode (`android-direct`)**: Launches Hangover Wine directly via the ARM64 glibc dynamic linker (`ld-linux-aarch64.so.1`) with `--preload libtriwizard_android.so` (path/temp redirection, abstract Unix socket for `wineserver`, and anonymous-memory fallback for private PE sections). PRoot fallback is available when `--android-direct-only` is not set.
+- **Thermal & telemetry gating**: Polls `/sys/class/power_supply/battery`, thermal zones, and CPU frequency policies before and during runs; enforces a cooldown gate between trials.
+- **Hardware forensics (`--suite forensics`)**: Collects separate, non-ranked diagnostic passes using Android's `simpleperf stat` (automatic `:u` user-mode fallback for unrooted kernels), `simpleperf record` (1,000 Hz cycle sampling), `HEX_PROFILE=1` virtual-counter breakdowns, and pre-exit `/proc/<pid>/smaps` process-tree PSS/RSS snapshots.
+- **Device anonymisation**: Raw ADB serial numbers are used strictly for `adb -s` transport and are never written to JSONL logs, HTML reports, terminal summaries, or scrubbed ADB error messages. Devices are exported under deterministic model-based identifiers (for example `pixel-7-pro` and `galaxy-z-fold6`).
 
-The default roster is `native,hex,fex,box64ec`. The lab uses HEX v2 for `hex`. The native lane selects no emulator DLL and records `native-arm64-wine` separately from the host or Android execution mode. The controller checks the ARM64 PE headers. Each untimed native Wine trace must show the selected executable and zero translator DLLs. Timed runs disable tracing.
+## Committed physical Android evidence
 
-Both CPU executables use the same C source, unsigned four-lane SIMD and LLVM-MinGW flags (`-O2 -nostdlib -Wl,-e,entry,--no-insert-timestamp -lkernel32`). The ARM64 compiler emits NEON and the x86-64 compiler emits SSE2. The expected checksums are `aba8e2f9` for micro and `50cd7709` for CPU. The official [OpenTTD 16.0 Windows ARM64 package](https://cdn.openttd.org/openttd-releases/16.0/openttd-16.0-windows-arm64.zip) supplies only the executable. Both ABIs use the same game data, OpenGFX, configuration, idle AI and network. See [provenance and hashes](docs/android-lab.md#native-arm64-provenance).
+All benchmark results are committed as raw JSONL alongside self-contained HTML dashboards generated by `triwizard report`.
 
-Reproduce the [four-engine QEMU diagnostic](results/lab-native-qemu.jsonl) with a fresh label. The [five native load traces](results/lab-native-probes/) cover both CPU binaries and all three simulation endpoints.
+### Pixel 7 Pro (`pixel-7-pro`, Tensor G2 / GS201, Android 17)
 
-```sh
-cargo build --release --locked
-TW=./target/release/triwizard
-"$TW" run --suite micro,startup,openttd-gameplay --ticks 5000 --iterations 1 \
-  --engines native,hex,fex,box64ec --label replay-native
-"$TW" report --input replay-native --output reports/replay-native.html
-"$TW" compare --baseline lab-native-qemu --candidate replay-native
-```
+- **Latest (`pixel7pro-forensics-2`)**: [`results/pixel7pro-forensics-2.jsonl`](results/pixel7pro-forensics-2.jsonl) · [`reports/pixel7pro-forensics-2.html`](reports/pixel7pro-forensics-2.html)
+  - HEX commit `811c952` (`hex.dll` SHA-256 `c7c5102eaa43`), 3 shuffled warm iterations, OpenTTD 16.0 `busy-network.sav`, 100,000 − 20 = 99,980 paired ticks, `android-direct`, all 18 saves matching canonical SHA-256 `2195e19eb756b5693f5fabec7e5c719d42e50daff0e7e9342cfd2f03aab02a7e`.
+- **Pre-optimisation baseline (`pixel7pro-forensics-1`)**: [`results/pixel7pro-forensics-1.jsonl`](results/pixel7pro-forensics-1.jsonl) · [`reports/pixel7pro-forensics-1.html`](reports/pixel7pro-forensics-1.html)
+  - HEX commit `a2814c9` (`hex.dll` SHA-256 `6af6914193b6`), 5 shuffled warm iterations, same device and workload.
 
-Both references are local to each run, workload, endpoint, cache state, device and execution mode. Relative throughput uses reference time divided by contestant time, or contestant rate divided by reference rate. Both percentages can exceed 100%. An unavailable reference leaves a dash. QEMU emulates ARM64 even for native code. The single warm iteration is a functional check only.
+| Engine | Binary SHA-256 (prefix) | Median 100k Wall | Median Paired Delta | Median ticks/s | vs FEX (TSO=1) | vs Native | Cycles (100k − 20t)* | Insns (100k − 20t)* | IPC* | Total PSS (100k) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Native ARM64 | `65a9ca9aeb01` (exe) | 4.402 s | 2.586 s | 38,656 | 184.3% | 100.0% | 7.26B | 15.01B | 2.07 | 159.0 MiB |
+| FEX (TSO=0) | `c374dbee9a58` | 6.862 s | 4.566 s | 21,899 | 104.4% | 56.7% | 13.32B | 32.16B | 2.42 | 185.0 MiB |
+| **HEX v2 (TSO=1, `811c952`)** | `c7c5102eaa43` | **6.712 s** | **4.699 s** | **21,279** | **101.4%** | **55.0%** | **13.14B** | **30.44B** | **2.32** | **218.8 MiB** |
+| FEX (TSO=1) | `c374dbee9a58` | 7.261 s | 4.766 s | 20,980 | 100.0% | 54.3% | 14.24B | 35.81B | 2.51 | 185.0 MiB |
+| Box64EC | `16efb02c7c16` | 7.809 s | 5.496 s | 18,190 | 86.7% | 47.1% | 15.52B | 36.24B | 2.34 | 268.6 MiB |
+| HEX Stage 3A (`811c952`) | `c7c5102eaa43` | 65.518 s | 60.025 s | 1,666 | 7.9% | 4.3% | 170.52B | 311.89B | 1.83 | 202.7 MiB |
+| *HEX v2 baseline (`a2814c9`)* | `6af6914193b6` (`forensics-1`) | *63.694 s* | *56.422 s* | *1,772* | *9.1%* | *4.6%* | *—* | *—* | *—* | *—* |
+
+*\*Un-multiplexed 3-event `simpleperf stat` batch 3 (`cpu-cycles:u,instructions:u,stalled-cycles-backend:u`), paired 100,000 − 20 tick delta.*
+
+### Galaxy Z Fold 6 (`galaxy-z-fold6`, SM-F956B / Snapdragon 8 Gen 3 SM8650, Android 17)
+
+- **Pre-optimisation 10-lane bottleneck run (`fold6-live1`)**: [`results/fold6-live1.jsonl`](results/fold6-live1.jsonl) · [`reports/fold6-live1.html`](reports/fold6-live1.html)
+  - Captured on HEX commit `a2814c9` (single iteration, micro/CPU/startup and 5,000-tick gameplay; predates the RUNE v2 direct-codegen / smart-TSO / Grimoire v2 overhaul). Not yet re-run on `811c952`.
+- **Initial qualification probes (`fold6-smoke`)**: [`results/fold6-smoke.jsonl`](results/fold6-smoke.jsonl) · [`reports/fold6-bottleneck.html`](reports/fold6-bottleneck.html) · [`docs/fold6-first-results.md`](docs/fold6-first-results.md).
+
+## Pinned binary provenance
+
+| Artefact | Version / Origin | SHA-256 |
+|---|---|---|
+| Hangover Wine loader (`wine`) | `wine-12.0-rc3 (Hangover)` | `b51c9870768eb76e1741de2dfc667aaf2a39ef941bfa76ea0a5a5674aaa9d3bf` |
+| Hangover `ntdll.dll` | `wine-12.0-rc3 (Hangover)` | `364b432211333ae107a8f34dae2ceed7b4f0385d84800bbbb999d93d83ab5c02` |
+| FEX ARM64EC (`libarm64ecfex.dll`) | Bundled with Hangover 12.0-rc3 | `c374dbee9a58cdb4ce9f727b0d7af9269e6043fdb0f7f4e1608a797cd7af7cf0` |
+| Box64EC (`box64ec.dll`) | Fetched & verified by `scripts/fetch-box64ec.sh` | `16efb02c7c16236ff56d02f879907d50cc9c7c3e458c28b5b49b036c66d4a75e` |
+| OpenTTD Win64 (`openttd.exe`) | Official 16.0 MSVC `RelWithDebInfo` | `90c82ddd0136088cd705c95cbe3e249dd9455a5a2fc142693286e23b118e0af7` |
+| OpenTTD ARM64 (`openttd.exe`) | Official 16.0 MSVC `RelWithDebInfo` | `65a9ca9aeb01d00dbffdc98ff96d19a87652cd3be188a9487b188a13de86c812` |
+| Canonical fixture (`busy-network.sav`) | Generated by `fixtures/openttd/generator/main.nut` | `c93a0071e99559d9f8946bb9cbc8aa6f3a247df2b096c32d979c7322884ac807` |
 
 ## Quick start
 
-Run from the repository root on Linux with Rust stable supporting edition 2024 and let chains, GNU coreutils, Git, Bubblewrap with PID namespaces, and a prepared HEX input tree. Allow approximately 10 GiB per warm four-engine run or 18 GiB with cold trials. The private copies under `.cache/runs` may be removed after collecting evidence.
+Run from the TRIWIZARD repository root on Linux with Rust stable (edition 2024), `adb`, `clang`, `lld`, `readelf`, `tar`, `bsdtar`, `curl`, `unzip`, `sha256sum`, and a prepared [HEX](https://github.com/kaosjammo/hex) checkout.
 
-The default input tree is `/home/mike/projects/hex`. Supply another with `--hex-repo /path/to/hex`. It must contain the following files and their supporting directories.
+By default TRIWIZARD looks for HEX at `../hex` (override with `HEX_ROOT=/path/to/hex` or `--hex-repo /path/to/hex`, and optionally `--hex-dll /path/to/hex.dll`).
 
-| Path relative to HEX | Use |
-| --- | --- |
-| `.toolchain/arm64-sysroot` | Hangover Wine 12.0-rc3, loader, libraries and FEX |
-| `.toolchain/bin/qemu-aarch64` | x86-64 diagnostic host only |
-| `.toolchain/llvm-mingw/bin` | Host-compatible x86_64-w64-mingw32-clang, aarch64-w64-mingw32-clang and llvm-readobj |
-| `target/hex-dll/hex.dll` | Candidate, replaceable with `--hex-dll /absolute/path/hex.dll` |
-| `.cache/openttd` | OpenTTD 16.0 Win64, including OpenGFX 8.0 |
-
-Install curl and unzip for the ARM64 OpenTTD fetch on first use. Fetch the pinned Box64EC upstream CI artefact with an authenticated GitHub CLI and unzip. A cached verified ZIP can be reused offline. The binary is excluded from Git.
-
-```sh
-scripts/fetch-box64ec.sh
+```bash
+# Build TRIWIZARD and verify local inputs (Wine, FEX, Box64EC, HEX, OpenTTD)
 cargo build --release --locked
-cargo test --locked
 TW=./target/release/triwizard
 "$TW" check
-"$TW" run --engines hex,fex,box64ec --suite micro,openttd \
-  --iterations 3 --micro-iterations 10 --seed 12345 --label candidate
-"$TW" compare --baseline stage2-baseline --candidate candidate
-"$TW" report --format html --input results/stage2-baseline.jsonl results/candidate.jsonl \
-  --output reports/history.html
+
+# List authorised ARM64 Android devices (prints anonymised device_id, never raw serials)
+"$TW" devices --json
+
+# Deploy incremental payload to the handset
+"$TW" deploy --device pixel-7-pro
+
+# Run a 3-iteration 100k-tick forensics capture and render the HTML dashboard
+"$TW" run --device pixel-7-pro --android-direct-only --suite forensics \
+  --ticks 100000 --iterations 3 --cooldown-temp-c 36 --cooldown-timeout-s 300 \
+  --label my-forensics-run
+"$TW" report --input my-forensics-run --output reports/my-forensics-run.html
 ```
 
-Labels are write-once. A fresh label avoids overwriting evidence. The legacy combined suite (`micro,openttd`) with three iterations defaults to ten micro trials and three simulation pairs per engine. Otherwise `--iterations N` applies to every selected workload. An explicit `--micro-iterations N` always wins. For a short smoke test use `--suite micro --iterations 1`. The new `full` suite includes sustained runs of 15 minutes per engine per iteration by default. The default timeout is 360 seconds per process including server drain. Adjust with `--timeout`.
+See [`docs/android-lab.md`](docs/android-lab.md) for detailed Android lab operation, wireless battery testing, PRoot fallback, and containment rules.
 
-`check` verifies the Wine version and loader and NTDLL digests, inspects PE machine type and exports, checks pinned FEX, Box64EC and OpenTTD digests, and records the host, compiler, QEMU, repository HEAD and selected HEX digest. A custom HEX build is identified by its bytes. Repository HEAD alone does not establish which sources produced that DLL. Engine selection is verified live by `run`. If Box64EC is unavailable, `check` exits unsuccessfully and a three-engine run records failures for that lane. Explicitly select `--engines hex,fex` to run two.
+## Limitations and methodological caveats
 
-## Reading a legacy trial
+- **Warm prefixes and Grimoire v2 caching**: The `forensics` and `long-baseline` suites use warm Wine prefixes. In `pixel7pro-forensics-2`, `hex-v2` populated its on-disk Grimoire v2 cache during iteration 1's 20-tick leg (`3.111 s`), while iteration 1's 100k-tick leg (`6.861 s`) and iterations 2–3 (`~2.00 s` short, `~6.71 s` long) ran warm. The median paired delta (`4.699 s`) comes from warm/warm iteration 3 and is not skewed by iteration 1's cold-short/warm-long pair. Cold-prefix runs are supported via `--cold-and-warm` on non-forensics suites.
+- **Unrooted Android PMU visibility & multiplexing**: Unrooted Android restricts `simpleperf` to `:u` user-mode events (kernel-mode cycles are excluded). On Tensor G2 (`pixel-7-pro`), 4-event `simpleperf stat` batches (batches 0–2) trigger PMU counter multiplexing, whereas the 3-event batch 3 (`cpu-cycles:u,instructions:u,stalled-cycles-backend:u`) does not. Compare raw counts within the same batch.
+- **USB power & energy reporting**: Bench runs over USB report `N/A (USB charging)` for battery energy; wireless ADB with USB unplugged is required for discharging energy estimates.
+- **Workload scope**: `forensics` currently benchmarks a single deterministic CPU-bound game simulation (OpenTTD 16.0). Native ARM64 vs x86-64 builds also reflect MSVC ARM64 vs MSVC x64 codegen differences in addition to translation overhead.
+- **Historical QEMU archives**: Earlier QEMU-hosted ablations (`stage2-baseline`, `stage3-*`, `rune-v2-*`) run x86-64 → ARM64 → QEMU TCG on Linux x86-64 with FEX TSO disabled for QEMU compatibility; they are preserved for historical reference only ([HEX Stage 3](https://github.com/kaosjammo/hex/blob/main/docs/stage3-ablation.md), [HEX RUNE v2 prototype](https://github.com/kaosjammo/hex/blob/main/docs/rune-v2-prototype.md)) and cannot predict physical ARM64 performance.
 
-* A run snapshots the Wine tree and DLLs. The diagnostic launcher wraps the ARM64 Wine preloader and server with QEMU inside that copy. The outer filesystem is mounted read-only in each Bubblewrap namespace. Each engine has a separate writable home, prefix and temporary directory. The run never invokes the HEX project’s Wine scripts.
-* A separate Win64 checksum probe uses `WINEDEBUG=+loaddll`. Translation requires the requested DLL and no other recognised emulator in the trace. Native requires the executable without any recognised emulator. Timed launches use `WINEDEBUG=-all`. The runner rechecks workload and installed DLL hashes, including after execution for the DLL. A failed probe blocks scoring and leaves a failure row for every scheduled trial.
-* SplitMix64 drives a Fisher–Yates shuffle each iteration. The seed controls ordering. The simulation always uses map seed 12345. Timed workloads run sequentially. Warm trials retain their prefix and disk caches after the probe. With `--cold-and-warm`, a separate cold directory is rebuilt for each invocation, including each half of a simulation pair. Cold time includes Wine prefix initialisation. No host cache flush occurs.
-* The microbenchmark performs two million iterations of unsigned arithmetic, data-dependent branching, indirect calls and SSE2. It builds with `-O2` and a timestamp-free PE header, using only kernel32 for output and process exit. A native x86-64 reference build with `cc -O2 workloads/microbench.c -o .cache/reference` produced `TRIWIZARD aba8e2f9`. Every translated run must print exactly that line and exit successfully.
-* OpenTTD executes `-c C:\ttd\openttd.cfg -x -v null:ticks=N -s null -m null -b 32bpp-simple -G 12345 -g` at 10 then 100 ticks. The null driver internally switches to the null blitter. Sprite fonts avoid the headless font failure. The configuration requests an uncompressed exit save. Each old save is removed before launching. The Rust decoder walks the actual version-368 OTTN chunk boundaries and table headers. It checks both new saves against the same [reference states](docs/feasibility.md#save-validation).
-* JSONL schema 1 uses one row per workload, engine, cache state and iteration. The `samples` array contains one micro launch or two simulation launches, with wall seconds, user and system CPU seconds, peak RSS in KiB, exit code, failure, available HEX counters and checksum or save evidence. A failed probe has no timed samples. A timeout normally returns 124. Missing resource measurements on failed launches are zero and excluded from statistics. Each completed row is flushed. Failure rows are retained and the command exits unsuccessfully if any trial failed.
-* Wall timing starts immediately before Wine launch and ends at the main process exit. The in-namespace supervisor is a Linux child subreaper. It drains Wine helpers, then reads `getrusage(RUSAGE_CHILDREN)`. CPU includes helper shutdown, can exceed wall time and excludes the outer launcher. Peak RSS is the highest individual process high-water mark in the reaped tree. Summing process RSS would count shared pages repeatedly.
-* The dashboard reports median, range, linearly interpolated IQR, MAD and a reproducible percentile interval from 2,000 bootstrap medians. Each relative score is 100 × median reference time (Native ARM64 or FEX) / median contestant time for micro or the 100-tick leg. Any failed row disqualifies its group. Comparisons reject differing environments or workloads. Green means lower wall time, red means higher. The command exits unsuccessfully for missing or failed candidate groups. No arbitrary slowdown threshold is imposed. OMEN is a separate suite and is marked UNRUN.
-* Per pair, estimated ticks/s = 90 / (T100 − T10) and fixed cost = T10 − 10 × (T100 − T10) / 90. This intercept includes world creation, save and exit. Aggregation uses the median paired difference, retaining negative deltas, and median paired intercept. Non-positive slopes or negative intercepts are unresolved. Three noisy pairs support an exploratory estimate only. The report shows the number of positive differences alongside it.
+## Testing
 
-## RUNE ablation
-
-Run `scripts/stage3-ablation.sh <fresh-prefix>` after building the release DLL and TRIWIZARD. The script uses the existing Stage 2 archive as the historical reference and runs eight new HEX configurations sequentially, followed by one separate instrumented configuration. Set `HEX_ROOT` and `HEX_DLL` to select another prepared checkout or a frozen DLL. The OpenTTD pack must already exist under `.cache/grimoires` in that checkout.
-
-The Stage 3A script uses the five `HEX_CHARM_*` switches, `HEX_CODE_CACHE_MB`, `HEX_GRIMOIRE` and `HEX_PROFILE`. The DLL must confirm requested numeric values in its counters. OpenTTD with a requested pack must report a positive hit count. The unmatched micro executable still pays the cost of opening the configured pack. A user-supplied pack contains executable machine code and must come from a trusted build.
-
-The optional `--ticks-100-only` flag records one validated 100-tick save per simulation row, with `ticks_100_only: true`. The default still requires both saves. Single-leg trials have no paired startup or ticks-per-second estimate. Reports separate profile evidence from uninstrumented medians. Compare with the HEX rows of the archive when only HEX was rerun. The original three-engine archive remains unchanged.
-
-## RUNE v2
-
-The [v2 dashboard](reports/rune-v2-ablation.html) compares the archived Stage 2 three-engine run and Stage 3A with TRACE against six cumulative configurations of one v2 DLL. The first chart uses warm medians. The switch table reports changes against the previous configuration in dependency order. The timer profile and entry census have separate sections and do not contribute to timed medians.
-
-Build HEX with `scripts/build-dll.sh`, then run these commands in TRIWIZARD. The optional `HEX_DLL` variable selects a frozen release DLL. Allow approximately 35 GiB for the private copies of Wine and the workloads.
-
-```sh
-cargo build --release --locked
-scripts/rune-v2-ablation.sh my-v2
-scripts/rune-v2-report.sh my-v2
+```bash
+cargo test --locked
 ```
 
-The runner forwards `HEX_ENGINE` and the numeric controls `HEX_V2_CHAIN`, `HEX_V2_INLINE_IBC`, `HEX_V2_DEADFLAGS`, `HEX_V2_TRACE`, `HEX_V2_HOT`, `HEX_CODE_CACHE_MB` and `HEX_PROFILE`. The DLL must report the effective values, including engine 2 for v2. Leave these unset when measuring the original Stage 2 DLL, which predates the controls. The v2 runner verifies every 100-tick save against the preserved Stage 2 replay after excluding only the 32 hexadecimal bytes of DATE.id. It records that check in `save_matches_stage2` alongside the DLL counters. The complete raw file digest is retained.
+The test suite (45 tests) verifies schema invariants, device-serial anonymisation, OpenTTD save parsing and canonicalisation, PMU/smaps parsers, report rendering, and historical archive integrity.
 
-The [HEX prototype report](../hex/docs/rune-v2-prototype.md) covers the register convention, controlled comparisons, OMEN, Wine and the limitations of the QEMU diagnostic.
+## AI-assisted development
+
+TRIWIZARD was developed alongside HEX using AI-assisted coding workflows directed and reviewed by the maintainer. Measurement integrity is enforced programmatically by SHA-256 binary/manifest pinning, `+loaddll` verification, deterministic checksum/save oracles, and automated schema tests.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

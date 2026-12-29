@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-sys=$(realpath "${1:-/home/mike/projects/hex/.toolchain/arm64-sysroot}")
+sys=$(realpath "${1:-${HEX_ROOT:-../hex}/.toolchain/arm64-sysroot}")
 mkdir -p .cache/android-tools
 cd .cache/android-tools
 export TMPDIR=$PWD

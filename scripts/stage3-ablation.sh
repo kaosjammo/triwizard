@@ -2,7 +2,7 @@
 # QEMU-hosted diagnostic. Run sequentially in clean, separate Wine prefixes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-hex=${HEX_ROOT:-/home/mike/projects/hex}
+hex=${HEX_ROOT:-../hex}
 prefix=${1:-stage3}
 tw=./target/release/triwizard
 dll=${HEX_DLL:-$hex/target/hex-dll/hex.dll}

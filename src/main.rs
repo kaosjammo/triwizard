@@ -128,8 +128,8 @@ fn output(c: &mut Command) -> Result<String> {
     about = "TRIWIZARD | ARM64EC diagnostic and regression laboratory"
 )]
 struct Cli {
-    #[arg(long, global = true, default_value = "/home/mike/projects/hex")]
-    hex_repo: PathBuf,
+    #[arg(long, global = true)]
+    hex_repo: Option<PathBuf>,
     #[arg(long, global = true)]
     hex_dll: Option<PathBuf>,
     #[command(subcommand)]
@@ -386,6 +386,10 @@ fn main() -> Result<()> {
         return runner::supervise();
     }
     let cli = Cli::parse();
+    let hex_repo = cli
+        .hex_repo
+        .or_else(|| std::env::var_os("HEX_ROOT").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("../hex"));
     if let Action::Run(r) = &cli.command
         && r.long_baseline()
     {
@@ -401,14 +405,14 @@ fn main() -> Result<()> {
     match cli.command {
         Action::Devices { all, json } => android::devices(all, json),
         Action::Clean { device } => android::clean(&device),
-        Action::Run(r) if r.device.is_some() => experiment::run(None, r, &cli.hex_repo),
+        Action::Run(r) if r.device.is_some() => experiment::run(None, r, &hex_repo),
         Action::Compare {
             baseline,
             candidate,
         } => report::compare(&baseline, &candidate),
         Action::Report { input, output, .. } => report::html(&input, &output),
         a => {
-            let lab = Lab::new(&cli.hex_repo, cli.hex_dll.as_deref())?;
+            let lab = Lab::new(&hex_repo, cli.hex_dll.as_deref())?;
             println!("{}", serde_json::to_string_pretty(&lab.build)?);
             match a {
                 Action::Deploy {
@@ -450,7 +454,7 @@ fn main() -> Result<()> {
                     );
                     runner::run(lab, r)
                 }
-                Action::Run(r) => experiment::run(Some(lab), r, &cli.hex_repo),
+                Action::Run(r) => experiment::run(Some(lab), r, &hex_repo),
                 _ => unreachable!(),
             }
         }

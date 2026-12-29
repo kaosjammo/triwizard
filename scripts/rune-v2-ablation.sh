@@ -3,7 +3,7 @@
 # 3A three-engine reference rows live in the original results archives.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-hex=${HEX_ROOT:-/home/mike/projects/hex}
+hex=${HEX_ROOT:-../hex}
 dll=${HEX_DLL:-$hex/target/hex-dll/hex.dll}
 prefix=${1:-rune-v2}
 unset HEX_CHARM_CHAIN HEX_CHARM_IBC HEX_CHARM_REGPIN HEX_CHARM_TRACE HEX_CHARM_DEADFLAGS HEX_GRIMOIRE

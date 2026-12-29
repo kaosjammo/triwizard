@@ -27,7 +27,9 @@ fi
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Device {
+    #[serde(skip_serializing, default)]
     serial: String,
+    device_id: String,
     transport: String,
     abi: String,
     model: String,
@@ -42,6 +44,49 @@ pub struct Device {
     free_kib: Option<u64>,
     manifest: Option<String>,
     telemetry: Reading,
+}
+fn slugify(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+fn device_slug(model: &str, soc: &str, serial: &str) -> String {
+    if model.eq_ignore_ascii_case("SM-F956B") {
+        return "galaxy-z-fold6".into();
+    }
+    let model_slug = slugify(model);
+    if !model_slug.is_empty() {
+        return model_slug;
+    }
+    let soc_slug = slugify(soc);
+    if !soc_slug.is_empty() {
+        return format!("android-{soc_slug}");
+    }
+    format!("android-{}", &digest(serial.as_bytes())[..8])
+}
+fn disambiguate_device_ids(devices: &mut [Device]) {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for d in devices.iter() {
+        *counts.entry(d.device_id.clone()).or_default() += 1;
+    }
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for d in devices.iter_mut() {
+        if counts.get(&d.device_id).copied().unwrap_or(0) > 1 {
+            let n = seen.entry(d.device_id.clone()).or_default();
+            *n += 1;
+            d.device_id = format!("{}-{n}", d.device_id);
+        }
+    }
 }
 fn attached(raw: &str) -> Vec<&str> {
     raw.lines()
@@ -69,8 +114,11 @@ fn parse_device(id: &str, raw: &str) -> Device {
         .next()
         .map(|first| features.fold(first, |a, b| a.intersection(&b).copied().collect()))
         .unwrap_or_default();
+    let model = get("ro.product.model");
+    let soc = get("ro.soc.model");
     Device {
         serial: id.into(),
+        device_id: device_slug(&model, &soc, id),
         transport: if id.contains(':') || id.contains("_adb-tls-") {
             "wifi"
         } else if id.starts_with("emulator-") {
@@ -80,9 +128,9 @@ fn parse_device(id: &str, raw: &str) -> Device {
         }
         .into(),
         abi: get("ro.product.cpu.abi"),
-        model: get("ro.product.model"),
+        model,
         manufacturer: get("ro.product.manufacturer"),
-        soc: get("ro.soc.model"),
+        soc,
         platform: get("ro.board.platform"),
         hardware: get("ro.hardware"),
         android: get("ro.build.version.release"),
@@ -103,24 +151,32 @@ fn shell(id: &str, script: &str) -> Result<String> {
     let o = adb(id).args(["shell", "-T", script]).output()?;
     ensure!(
         o.status.success(),
-        "{id}: adb {} {} {}",
+        "adb {} {} {}",
         o.status,
-        String::from_utf8_lossy(&o.stderr),
-        String::from_utf8_lossy(&o.stdout)
+        String::from_utf8_lossy(&o.stderr).replace(id, "<device>"),
+        String::from_utf8_lossy(&o.stdout).replace(id, "<device>")
     );
     Ok(String::from_utf8(o.stdout)?.replace("\r\n", "\n"))
 }
 fn select(target: Option<&str>, all: bool) -> Result<Vec<Device>> {
     let listed = output(Command::new("adb").args(["devices", "-l"]))?;
+    let ids = attached(&listed);
+    let exact_serial = target.is_some_and(|t| t != "all" && ids.contains(&t));
     let mut devices = vec![];
-    for id in attached(&listed) {
-        if target.is_some_and(|t| t != "all" && t != id) {
+    for id in ids {
+        if exact_serial && target != Some(id) {
             continue;
         }
         let d = parse_device(id, &shell(id, &format!("set -- info\n{SCRIPT}"))?);
         if all || (d.abi == "arm64-v8a" && d.machine == "aarch64" && d.transport != "emulator") {
             devices.push(d);
         }
+    }
+    disambiguate_device_ids(&mut devices);
+    if let Some(t) = target
+        && t != "all"
+    {
+        devices.retain(|d| d.serial == t || d.device_id == t);
     }
     ensure!(
         target.is_none() || !devices.is_empty(),
@@ -136,7 +192,7 @@ pub fn devices(all: bool, json: bool) -> Result<()> {
         for d in ds {
             println!(
                 "{} {} {} {} {} {} Android {} {}\n  {}\n  {} KiB free · manifest {}\n  {}",
-                d.serial,
+                d.device_id,
                 d.transport,
                 d.abi,
                 d.manufacturer,
@@ -161,7 +217,7 @@ pub fn clean(target: &str) -> Result<()> {
                 "{GUARD}\n[ ! -e triwizard/.lock ] || exit 73\nrm -rf /data/local/tmp/triwizard\n[ ! -e triwizard ] && [ ! -L triwizard ]"
             ),
         )?;
-        println!("{} removed and checked {ROOT}", d.serial);
+        println!("{} removed and checked {ROOT}", d.device_id);
     }
     Ok(())
 }
@@ -350,6 +406,7 @@ impl Bundle {
     }
     fn sync(&self, d: &Device) -> Result<()> {
         let id = &d.serial;
+        let label = &d.device_id;
         let old = read_manifest(&shell(
             id,
             &format!(
@@ -366,7 +423,7 @@ if [ -f manifest ]; then cat manifest; fi"
             .filter(|p| !self.hashes.contains_key(*p))
             .collect();
         if delta.is_empty() && stale.is_empty() {
-            println!("{id} already current");
+            println!("{label} already current");
             return Ok(());
         }
         let needed = delta.iter().try_fold(0u64, |n, k| {
@@ -374,7 +431,7 @@ if [ -f manifest ]; then cat manifest; fi"
         })?;
         ensure!(
             d.free_kib.is_none_or(|free| free >= needed + 65536),
-            "{id} insufficient space for deployment"
+            "{label} insufficient space for deployment"
         );
         let dir = PathBuf::from(format!(".cache/android-tools/sync-{}", std::process::id()));
         fs::create_dir(&dir)?;
@@ -427,7 +484,7 @@ sha256sum manifest");
                 sync.status,
                 String::from_utf8_lossy(&sync.stderr)
             );
-            println!("{id} {} payload files transferred · {h}", delta.len());
+            println!("{label} {} payload files transferred · {h}", delta.len());
             Ok(())
         })();
         fs::remove_dir_all(dir)?;
@@ -492,7 +549,7 @@ impl Android {
         let manifest = read_manifest(&raw)?;
         let mut build: Build =
             serde_json::from_slice(&fs::read(format!(".cache/android-tools/{key}.build"))?)?;
-        build.host = device.serial.clone();
+        build.host = device.device_id.clone();
         build.qemu_sha256 = None;
         build.mode = "native-arm64".into();
         ensure!(
@@ -931,6 +988,36 @@ mod tests {
             parse_device("emulator-5554", "ro.product.cpu.abi=x86_64").abi,
             "x86_64"
         );
+    }
+    #[test]
+    fn device_serialization_never_exposes_raw_serial() {
+        let fold = parse_device(
+            "SECRET_FOLD_SERIAL",
+            "ro.product.manufacturer=samsung\nro.product.model=SM-F956B\nro.soc.model=SM8650",
+        );
+        let pixel = parse_device(
+            "SECRET_PIXEL_SERIAL",
+            "ro.product.manufacturer=Google\nro.product.model=Pixel 7 Pro\nro.soc.model=GS201",
+        );
+        let fallback = parse_device("SECRET_FALLBACK_SERIAL", "ro.soc.model=exynos9810");
+        assert_eq!(fold.device_id, "galaxy-z-fold6");
+        assert_eq!(pixel.device_id, "pixel-7-pro");
+        assert_eq!(fallback.device_id, "android-exynos9810");
+        for (d, raw) in [
+            (&fold, "SECRET_FOLD_SERIAL"),
+            (&pixel, "SECRET_PIXEL_SERIAL"),
+            (&fallback, "SECRET_FALLBACK_SERIAL"),
+        ] {
+            let json = serde_json::to_string(d).unwrap();
+            assert!(!json.contains(raw), "leaked serial into {json}");
+            assert!(!json.contains("\"serial\""), "serial key present in {json}");
+            assert!(json.contains(&d.device_id));
+        }
+        let mut dup = vec![pixel.clone(), pixel];
+        dup[1].serial = "SECRET_PIXEL_2".into();
+        disambiguate_device_ids(&mut dup);
+        assert_eq!(dup[0].device_id, "pixel-7-pro-1");
+        assert_eq!(dup[1].device_id, "pixel-7-pro-2");
     }
     #[test]
     fn native_payload_is_incremental_without_an_engine_dll() {
