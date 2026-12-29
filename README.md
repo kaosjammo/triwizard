@@ -26,27 +26,30 @@ All benchmark results are committed as raw JSONL alongside self-contained HTML d
 
 ### Pixel 7 Pro (`pixel-7-pro`, Tensor G2 / GS201, Android 17)
 
-- **Latest (`pixel7pro-forensics-2`)**: [`results/pixel7pro-forensics-2.jsonl`](results/pixel7pro-forensics-2.jsonl) · [`reports/pixel7pro-forensics-2.html`](reports/pixel7pro-forensics-2.html)
-  - HEX commit `811c952` (`hex.dll` SHA-256 `c7c5102eaa43`), 3 shuffled warm iterations, OpenTTD 16.0 `busy-network.sav`, 100,000 − 20 = 99,980 paired ticks, `android-direct`, all 18 saves matching canonical SHA-256 `2195e19eb756b5693f5fabec7e5c719d42e50daff0e7e9342cfd2f03aab02a7e`.
+- **Latest (`pixel7pro-forensics-3`)**: [`results/pixel7pro-forensics-3.jsonl`](results/pixel7pro-forensics-3.jsonl) · [`reports/pixel7pro-forensics-3.html`](reports/pixel7pro-forensics-3.html)
+  - HEX commit `c185885` (`hex.dll` SHA-256 `073f654b2e10`), 3 shuffled warm iterations, OpenTTD 16.0 `busy-network.sav`, 100,000 − 20 = 99,980 paired ticks, `android-direct`, all 18/18 saves matching canonical SHA-256 `2195e19eb756b5693f5fabec7e5c719d42e50daff0e7e9342cfd2f03aab02a7e`.
+- **Previous milestone (`pixel7pro-forensics-2`)**: [`results/pixel7pro-forensics-2.jsonl`](results/pixel7pro-forensics-2.jsonl) · [`reports/pixel7pro-forensics-2.html`](reports/pixel7pro-forensics-2.html)
+  - HEX commit `811c952` (`hex.dll` SHA-256 `c7c5102eaa43`), 3 shuffled warm iterations, same device and workload.
 - **Pre-optimisation baseline (`pixel7pro-forensics-1`)**: [`results/pixel7pro-forensics-1.jsonl`](results/pixel7pro-forensics-1.jsonl) · [`reports/pixel7pro-forensics-1.html`](reports/pixel7pro-forensics-1.html)
   - HEX commit `a2814c9` (`hex.dll` SHA-256 `6af6914193b6`), 5 shuffled warm iterations, same device and workload.
 
 | Engine | Binary SHA-256 (prefix) | Median 100k Wall | Median Paired Delta | Median ticks/s | vs FEX (TSO=1) | vs Native | Cycles (100k − 20t)* | Insns (100k − 20t)* | IPC* | Total PSS (100k) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Native ARM64 | `65a9ca9aeb01` (exe) | 4.402 s | 2.586 s | 38,656 | 184.3% | 100.0% | 7.26B | 15.01B | 2.07 | 159.0 MiB |
-| FEX (TSO=0) | `c374dbee9a58` | 6.862 s | 4.566 s | 21,899 | 104.4% | 56.7% | 13.32B | 32.16B | 2.42 | 185.0 MiB |
-| **HEX v2 (TSO=1, `811c952`)** | `c7c5102eaa43` | **6.712 s** | **4.699 s** | **21,279** | **101.4%** | **55.0%** | **13.14B** | **30.44B** | **2.32** | **218.8 MiB** |
-| FEX (TSO=1) | `c374dbee9a58` | 7.261 s | 4.766 s | 20,980 | 100.0% | 54.3% | 14.24B | 35.81B | 2.51 | 185.0 MiB |
-| Box64EC | `16efb02c7c16` | 7.809 s | 5.496 s | 18,190 | 86.7% | 47.1% | 15.52B | 36.24B | 2.34 | 268.6 MiB |
-| HEX Stage 3A (`811c952`) | `c7c5102eaa43` | 65.518 s | 60.025 s | 1,666 | 7.9% | 4.3% | 170.52B | 311.89B | 1.83 | 202.7 MiB |
-| *HEX v2 baseline (`a2814c9`)* | `6af6914193b6` (`forensics-1`) | *63.694 s* | *56.422 s* | *1,772* | *9.1%* | *4.6%* | *—* | *—* | *—* | *—* |
+| Native ARM64 | `65a9ca9aeb01` (exe) | 4.289 s | 2.482 s | 40,283 | 193.5% | 100.0% | 7.29B | 15.00B | 2.06 | 157.8 MiB |
+| **HEX v2 (TSO=1, `c185885`)** | `073f654b2e10` | **6.375 s** | **4.089 s** | **24,452** | **117.5%** | **60.7%** | **12.17B** | **30.66B** | **2.52** | **180.3 MiB** |
+| FEX (TSO=0) | `c374dbee9a58` | 6.754 s | 4.483 s | 22,304 | 107.2% | 55.4% | 13.37B | 32.19B | 2.41 | 182.9 MiB |
+| FEX (TSO=1) | `c374dbee9a58` | 7.207 s | 4.803 s | 20,815 | 100.0% | 51.7% | 14.18B | 35.83B | 2.53 | 183.9 MiB |
+| Box64EC | `16efb02c7c16` | 7.685 s | 5.361 s | 18,650 | 89.6% | 46.3% | 15.40B | 36.20B | 2.35 | 266.7 MiB |
+| HEX Stage 3A (`c185885`) | `073f654b2e10` | 66.906 s | 60.310 s | 1,658 | 8.0% | 4.1% | 171.93B | 313.46B | 1.82 | 188.5 MiB |
+| *HEX v2 (`811c952`, `forensics-2`)* | `c7c5102eaa43` | *6.712 s* | *4.699 s* | *21,279* | *101.4%* | *55.0%* | *13.14B* | *30.44B* | *2.32* | *219.0 MiB* |
+| *HEX v2 (`a2814c9`, `forensics-1`)* | `6af6914193b6` | *63.694 s* | *56.422 s* | *1,772* | *9.1%* | *4.6%* | *—* | *—* | *—* | *—* |
 
 *\*Un-multiplexed 3-event `simpleperf stat` batch 3 (`cpu-cycles:u,instructions:u,stalled-cycles-backend:u`), paired 100,000 − 20 tick delta.*
 
 ### Galaxy Z Fold 6 (`galaxy-z-fold6`, SM-F956B / Snapdragon 8 Gen 3 SM8650, Android 17)
 
 - **Pre-optimisation 10-lane bottleneck run (`fold6-live1`)**: [`results/fold6-live1.jsonl`](results/fold6-live1.jsonl) · [`reports/fold6-live1.html`](reports/fold6-live1.html)
-  - Captured on HEX commit `a2814c9` (single iteration, micro/CPU/startup and 5,000-tick gameplay; predates the RUNE v2 direct-codegen / smart-TSO / Grimoire v2 overhaul). Not yet re-run on `811c952`.
+  - Captured on HEX commit `a2814c9` (single iteration, micro/CPU/startup and 5,000-tick gameplay; predates the RUNE v2 direct-codegen / smart-TSO / Hardware RAS / Grimoire v2 overhauls). Not yet re-run on `c185885`.
 - **Initial qualification probes (`fold6-smoke`)**: [`results/fold6-smoke.jsonl`](results/fold6-smoke.jsonl) · [`reports/fold6-bottleneck.html`](reports/fold6-bottleneck.html) · [`docs/fold6-first-results.md`](docs/fold6-first-results.md).
 
 ## Pinned binary provenance
@@ -90,7 +93,7 @@ See [`docs/android-lab.md`](docs/android-lab.md) for detailed Android lab operat
 
 ## Limitations and methodological caveats
 
-- **Warm prefixes and Grimoire v2 caching**: The `forensics` and `long-baseline` suites use warm Wine prefixes. In `pixel7pro-forensics-2`, `hex-v2` populated its on-disk Grimoire v2 cache during iteration 1's 20-tick leg (`3.111 s`), while iteration 1's 100k-tick leg (`6.861 s`) and iterations 2–3 (`~2.00 s` short, `~6.71 s` long) ran warm. The median paired delta (`4.699 s`) comes from warm/warm iteration 3 and is not skewed by iteration 1's cold-short/warm-long pair. Cold-prefix runs are supported via `--cold-and-warm` on non-forensics suites.
+- **Warm prefixes and Grimoire v2 caching**: The `forensics` and `long-baseline` suites use warm Wine prefixes. In `pixel7pro-forensics-3`, `hex-v2` populated its on-disk Grimoire v2 cache during iteration 1's 20-tick leg (`3.091 s`), while iteration 1's 100k-tick leg (`6.498 s`) and iterations 2–3 (`2.145 s`/`2.274 s` short, `6.375 s`/`6.363 s` long) ran warm. The median paired delta (`4.089 s`, 24,452 ticks/s) comes from warm/warm iteration 3 (warm/warm iteration 2 was `4.230 s`, 23,636 ticks/s) and is not skewed by iteration 1's cold-short/warm-long pair. Cold-prefix runs are supported via `--cold-and-warm` on non-forensics suites.
 - **Unrooted Android PMU visibility & multiplexing**: Unrooted Android restricts `simpleperf` to `:u` user-mode events (kernel-mode cycles are excluded). On Tensor G2 (`pixel-7-pro`), 4-event `simpleperf stat` batches (batches 0–2) trigger PMU counter multiplexing, whereas the 3-event batch 3 (`cpu-cycles:u,instructions:u,stalled-cycles-backend:u`) does not. Compare raw counts within the same batch.
 - **USB power & energy reporting**: Bench runs over USB report `N/A (USB charging)` for battery energy; wireless ADB with USB unplugged is required for discharging energy estimates.
 - **Workload scope**: `forensics` currently benchmarks a single deterministic CPU-bound game simulation (OpenTTD 16.0). Native ARM64 vs x86-64 builds also reflect MSVC ARM64 vs MSVC x64 codegen differences in addition to translation overhead.
