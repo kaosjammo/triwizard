@@ -1,0 +1,52 @@
+<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TRIWIZARD · Device lab</title>
+<style>
+body{background:#0c1520;color:#e4edf6;font:16px/1.5 system-ui;margin:auto;max-width:1250px;padding:3vw}
+h1,h2,h3{line-height:1.2}h1{font-size:clamp(2rem,5vw,4rem);letter-spacing:-.055em;margin:12px 0}
+h2{font-size:1.6rem;margin:8px 0}h3{margin-top:2rem}small,p{color:#b3c4d6}
+section{margin-top:42px;border-top:2px solid #547891;padding-top:16px}article{background:#152332;padding:14px;border-radius:10px;min-width:0}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr))}
+b{color:#7ae5cb}strong{color:#ffbc77}svg{display:block;width:100%}text{font:13px system-ui;fill:#e4edf6}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:8px;border-bottom:1px solid #30455a}
+.scroll{overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}summary{cursor:pointer}
+</style></head><body><main><b>TRIWIZARD / ANDROID LAB</b><h1>Translation on ARM64</h1>
+<p>Each panel uses one device, execution mode and run. Native ARM64 and FEX each provide a 100% reference. Higher is faster and scores can exceed 100%. Rates use verified launches only. A non-positive paired time difference leaves gameplay unresolved.</p>
+<details open><summary>Methodology and build differences</summary>
+<p>Hangover Wine 12.0-rc3 runs both Windows ABIs. Native ARM64 (native-arm64-wine) runs Windows ARM64 code directly in Wine. Untimed +loaddll probes must show the selected executable and zero x86-64 translator DLLs. Under QEMU the host still emulates ARM64. HEX (v2 by default), FEX and Box64EC run Windows x86-64 code.</p>
+<p>Both CPU builds use the same C source and LLVM-MinGW -O2, targeting aarch64-w64-mingw32-clang (NEON) and x86_64-w64-mingw32-clang (SSE2). OpenTTD 16.0 uses the official MSVC Windows ARM64 and x64 releases (RelWithDebInfo) with shared game data, OpenGFX and busy-network.sav. The entire exit save must match at each endpoint. Long baselines normalise only the 32-byte DATE.id. Compiler output and ABI can affect the comparison.</p>
+<p>For times, divide reference seconds by contestant seconds. For rates, divide contestant ticks/s by reference ticks/s. Gameplay uses (N − 20) divided by the median paired time difference. Missing or failed references remain unscored. Native probes also exercise each selected workload and endpoint. Their times are excluded, though they can warm caches.</p></details><section><b>native-arm64 · android-direct</b><h2>pixel-7-pro · pixel7pro-forensics-rune-v2-perf</h2><p>wine-12.0-rc3 (Hangover) · clang version 23.1.8 (https://github.com/llvm/llvm-project.git 8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3)</p><p>Google Pixel 7 Pro · GS201 gs201 cheetah · Android 17 · kernel 6.1.157-android14-11-gbd23337e42e7-ab14791245 · usb · Full</p><details><summary>ARM64 instruction features</summary><p>aes asimd asimddp asimdhp asimdrdm atomics (LSE) cpuid crc32 dcpop evtstrm fp fphp lrcpc pmull sha1 sha2</p></details><h3>Steady-state throughput · 100000 ticks × 3</h3><p>20 → 100000 ticks on busy-network.sav. The guard checks every first-round pair. Badges below cover all retained pairs.</p><div class='scroll'><table><thead><tr><th>Engine</th><th>Verified</th><th>Median ticks/s</th><th>95% bootstrap CI</th><th>MAD ticks/s</th><th>% of Native ARM64</th><th>% of FEX</th><th>Minimum Δ</th></tr></thead><tbody><tr><td>Box64EC</td><td>3/3</td><td>18452.299</td><td>18259.44 – 18608.76</td><td>156.465</td><td>47.4%</td><td>86.1%</td><td><b>PASS</b> 5.373 s / 1.5 s</td></tr><tr><td>FEX TSO=1</td><td>3/3</td><td>21432.523</td><td>19975.98 – 24970.60</td><td>1456.539</td><td>55.1%</td><td>100.0%</td><td><b>PASS</b> 4.004 s / 1.5 s</td></tr><tr><td>FEX TSO=0</td><td>3/3</td><td>21118.705</td><td>20797.46 – 26255.45</td><td>321.242</td><td>54.3%</td><td>98.5%</td><td><b>PASS</b> 3.808 s / 1.5 s</td></tr><tr><td>POTTER Stage 3A</td><td>0/3</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>Unverified</td></tr><tr><td>POTTER v2</td><td>3/3</td><td>22222.776</td><td>21989.78 – 30841.70</td><td>232.996</td><td>57.1%</td><td>103.7%</td><td><b>PASS</b> 3.242 s / 1.5 s</td></tr><tr><td>Native ARM64</td><td>3/3</td><td>38904.862</td><td>37173.18 – 41061.52</td><td>1731.682</td><td>100.0%</td><td>181.5%</td><td><b>PASS</b> 2.435 s / 1.5 s</td></tr></tbody></table></div><article><b>Median ticks/s</b><svg role="img" aria-label="Median ticks/s" viewBox="0 0 480 204"><text x="0" y="25">Box64EC</text><rect x="167" y="14" height="12" width="103.4" rx="3" fill="#ffc072"/><text text-anchor="end" x="478" y="25">18452.30</text><text x="0" y="57">FEX</text><rect x="167" y="46" height="12" width="120.1" rx="3" fill="#82b6ff"/><text text-anchor="end" x="478" y="57">21432.52</text><text x="0" y="89">FEX (TSO=0)</text><rect x="167" y="78" height="12" width="118.3" rx="3" fill="#6edcc1"/><text text-anchor="end" x="478" y="89">21118.70</text><text x="0" y="121">POTTER Stage 3A (HEX)</text><rect x="167" y="110" height="12" width="0.0" rx="3" fill="#6edcc1"/><text text-anchor="end" x="478" y="121">unscored</text><text x="0" y="153">POTTER v2 (HEX)</text><rect x="167" y="142" height="12" width="124.5" rx="3" fill="#6edcc1"/><text text-anchor="end" x="478" y="153">22222.78</text><text x="0" y="185">Native ARM64</text><rect x="167" y="174" height="12" width="218.0" rx="3" fill="#ff92ad"/><text text-anchor="end" x="478" y="185">38904.86</text></svg></article><pre>POTTER Stage 3A · android-direct exit 124: Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+</pre><pre>POTTER Stage 3A · android-direct exit 124: Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+</pre><pre>POTTER Stage 3A · android-direct exit 124: Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+Wine cannot find the FreeType font library.  To enable Wine to
+use TrueType fonts please install a version of FreeType greater than
+or equal to 2.0.5.
+http://www.freetype.org
+</pre></section></main></body></html>
