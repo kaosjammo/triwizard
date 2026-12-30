@@ -90,13 +90,26 @@ fn event(name: &str) -> Option<&'static str> {
 }
 
 fn parse_pct_token(tok: &str) -> Option<f64> {
-    let s = tok.trim().trim_matches(|c| c == '(' || c == ')' || c == ',');
-    let num = s.strip_suffix('%')?;
+    let s = tok
+        .trim()
+        .trim_matches(|c: char| c == '(' || c == ')' || c == ',')
+        .trim();
+    let num = s.strip_suffix('%')?.trim();
     let v = num.parse::<f64>().ok()?;
     (v.is_finite() && (0.0..=100.0).contains(&v)).then_some(v)
 }
 
 fn parse_running_pct(line: &str) -> Option<f64> {
+    if let Some(open) = line.rfind('(')
+        && let Some(close) = line[open..].find(')')
+    {
+        let inner = &line[open..open + close + 1];
+        if inner.contains('%')
+            && let Some(p) = parse_pct_token(inner)
+        {
+            return Some(p);
+        }
+    }
     line.split_whitespace().rev().find_map(|tok| {
         if tok.starts_with('(') && tok.ends_with("%)") {
             parse_pct_token(tok)
@@ -131,20 +144,28 @@ fn parse_rate_hz(line: &str) -> Option<f64> {
 }
 
 fn parse_kv_u64(line: &str, keys: &[&str]) -> Option<u64> {
+    // Do not split on ',' so comma-grouped integers like `1,000,000,000` stay intact.
     let words: Vec<_> = line
-        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .split(|c: char| c.is_whitespace() || c == ';')
         .filter(|s| !s.is_empty())
         .collect();
+    let parse_num = |raw: &str| {
+        raw.trim_end_matches(',')
+            .trim_end_matches("ns")
+            .replace(',', "")
+            .parse::<u64>()
+            .ok()
+    };
     for (idx, w) in words.iter().enumerate() {
         for key in keys {
             if let Some(rest) = w.strip_prefix(key) {
                 if let Some(val) = rest.strip_prefix('=').or_else(|| rest.strip_prefix(':')) {
-                    if let Ok(n) = val.trim_end_matches("ns").replace(',', "").parse::<u64>() {
+                    if let Some(n) = parse_num(val) {
                         return Some(n);
                     }
                 } else if rest.is_empty()
                     && let Some(next) = words.get(idx + 1)
-                    && let Ok(n) = next.trim_end_matches("ns").replace(',', "").parse::<u64>()
+                    && let Some(n) = parse_num(next)
                 {
                     return Some(n);
                 }
@@ -152,6 +173,39 @@ fn parse_kv_u64(line: &str, keys: &[&str]) -> Option<u64> {
         }
     }
     None
+}
+
+pub fn has_starved_counter(text: &str) -> bool {
+    let (body, _) = text.split_once("TW-PMU-META\n").unwrap_or((text, ""));
+    for line in body.lines() {
+        if line.trim_start().starts_with('#') || line.contains("<not") {
+            continue;
+        }
+        let has_event = line.split_whitespace().any(|w| event(w).is_some())
+            || (line.contains(',') && line.split(',').any(|f| event(f).is_some()));
+        if !has_event {
+            continue;
+        }
+        if parse_running_pct(line) == Some(0.0) {
+            return true;
+        }
+        if line.contains(',')
+            && line
+                .split(',')
+                .any(|f| f.contains('%') && parse_pct_token(f) == Some(0.0))
+        {
+            return true;
+        }
+        if let (Some(en), Some(run)) = (
+            parse_kv_u64(line, &["time_enabled", "enabled"]),
+            parse_kv_u64(line, &["time_running", "running"]),
+        ) && en > 0
+            && run == 0
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn has_multiplex_warning(text: &str) -> bool {
@@ -191,8 +245,7 @@ fn parse_csv_line(line: &str) -> Option<(&'static str, CounterStat)> {
         return None;
     }
     let mut running_pct = None;
-    let mut time_running_ns = None;
-    let mut time_enabled_ns = None;
+    let mut ns_fields: Vec<u64> = vec![];
     let mut rate_hz = None;
     for &f in &fields[ev_idx + 1..] {
         if let Some(p) = parse_pct_token(f) {
@@ -209,13 +262,16 @@ fn parse_csv_line(line: &str) -> Option<(&'static str, CounterStat)> {
                 }
             }
         } else if let Ok(ns) = f.parse::<u64>() {
-            if time_running_ns.is_none() {
-                time_running_ns = Some(ns);
-            } else if time_enabled_ns.is_none() {
-                time_enabled_ns = Some(ns);
-            }
+            ns_fields.push(ns);
         }
     }
+    // Kernel perf_event guarantees time_running <= time_enabled; order pair accordingly
+    // so both (running, enabled) and (enabled, running) CSV layouts parse cleanly.
+    let (time_running_ns, time_enabled_ns) = match ns_fields.as_slice() {
+        [a, b, ..] => (Some((*a).min(*b)), Some((*a).max(*b))),
+        [a] => (Some(*a), None),
+        [] => (None, None),
+    };
     if let (Some(run), Some(en)) = (time_running_ns, time_enabled_ns)
         && en > 0
         && running_pct.is_none()
@@ -365,9 +421,10 @@ impl Probe {
         }
         Self { log, events }
     }
-    // Start with a dedicated unmultiplexed 2-counter baseline (cpu-cycles, instructions),
-    // then pair at most one miss/stall hardware event per batch (<= 3 hardware counters)
-    // so ratios stay paired without triggering 3-counter PMU multiplexing.
+    // Start with a dedicated unmultiplexed 2-counter hardware baseline (cpu-cycles, instructions),
+    // then pair at most one miss/stall hardware event per batch (<= 3 hardware counters, plus
+    // optional software task-clock on the first miss batch) so ratios stay paired without
+    // triggering 3-counter hardware PMU multiplexing.
     pub fn batches(&self) -> Vec<String> {
         let mut hw_base = vec![];
         let mut sw_clock = vec![];
@@ -424,13 +481,38 @@ pub struct CounterPair {
 }
 impl CounterPair {
     pub fn hw_event_count(&self) -> usize {
-        stat_detailed(&self.raw[1])
+        let parsed = stat_detailed(&self.raw[1])
             .keys()
             .filter(|k| k.as_str() != "task-clock")
-            .count()
+            .count();
+        let requested = self.batch.as_deref().map_or(0, |b| {
+            b.split(',')
+                .filter_map(event)
+                .filter(|k| *k != "task-clock")
+                .count()
+        });
+        parsed.max(requested)
     }
 
     pub fn is_baseline_pair(&self) -> bool {
+        if has_starved_counter(&self.raw[0]) || has_starved_counter(&self.raw[1]) {
+            return false;
+        }
+        if let Some(b) = &self.batch {
+            let req_hw: Vec<&str> = b
+                .split(',')
+                .filter_map(event)
+                .filter(|k| *k != "task-clock")
+                .collect();
+            if req_hw.is_empty()
+                || req_hw.len() > 2
+                || !req_hw
+                    .iter()
+                    .all(|k| matches!(*k, "cpu-cycles" | "instructions"))
+            {
+                return false;
+            }
+        }
         let d = stat_detailed(&self.raw[1]);
         let hw: Vec<&str> = d
             .keys()
@@ -451,8 +533,8 @@ impl CounterPair {
         let mut min_pct: Option<f64> = None;
         let mut max_pct: Option<f64> = None;
         let mut any_scaled = false;
-        let mut te: Option<u64> = None;
-        let mut tr: Option<u64> = None;
+        // Pick (time_enabled_ns, time_running_ns) from the single counter with minimum r/e.
+        let mut worst_time: Option<(u64, u64)> = None;
         for cs in short_d.values().chain(long_d.values()) {
             any_scaled |= cs.scaled;
             if let Some(p) = cs.running_pct {
@@ -462,10 +544,25 @@ impl CounterPair {
         }
         for cs in long_d.values() {
             if let (Some(e), Some(r)) = (cs.time_enabled_ns, cs.time_running_ns) {
-                te = Some(te.map_or(e, |cur| cur.max(e)));
-                tr = Some(tr.map_or(r, |cur| cur.min(r)));
+                let is_worse = match worst_time {
+                    None => true,
+                    Some((ce, cr)) if e > 0 && ce > 0 => {
+                        (r as u128) * (ce as u128) < (cr as u128) * (e as u128)
+                    }
+                    Some((_, cr)) => r < cr,
+                };
+                if is_worse {
+                    worst_time = Some((e, r));
+                }
             }
         }
+        let starved = has_starved_counter(&self.raw[0]) || has_starved_counter(&self.raw[1]);
+        if starved {
+            any_scaled = true;
+            min_pct = Some(0.0);
+        }
+        let te = worst_time.map(|(e, _)| e);
+        let tr = worst_time.map(|(_, r)| r);
         let delta = self.delta();
         let delta_instructions = delta.get("instructions").copied();
         let delta_cycles = delta.get("cpu-cycles").copied();
@@ -595,7 +692,12 @@ fn bucket(dso: &str, symbol: &str) -> &'static str {
 // Some Android builds replace anonymous executable names with [unknown].
 // Only reassign periods backed by a PID and address from this recording.
 // Refuse ambiguous reuse, incomplete dumps or a mismatch in period totals.
-fn resolve_unknown(data: &str, periods: &mut Values, total: f64, unknown: f64) -> Option<f64> {
+fn resolve_unknown(
+    data: &str,
+    periods: &mut Values,
+    total: f64,
+    unknown: f64,
+) -> Option<(f64, Values)> {
     let (maps, pcs) = data.split_once("TW-PCS\n")?;
     let mut by_pid = BTreeMap::<&str, Vec<_>>::new();
     let hex = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok();
@@ -642,10 +744,10 @@ fn resolve_unknown(data: &str, periods: &mut Values, total: f64, unknown: f64) -
         return None;
     }
     *periods.get_mut("other")? -= resolved;
-    for (key, value) in matched {
-        *periods.entry(key).or_default() += value;
+    for (key, value) in &matched {
+        *periods.entry(key.clone()).or_default() += *value;
     }
-    Some(resolved)
+    Some((resolved, matched))
 }
 
 // --raw-period avoids rounding away thousands of small, anonymous symbols.
@@ -655,10 +757,10 @@ pub fn report(text: &str, sample: Sample, event: &str) -> Result<Sampling> {
     let (summary, raw) = text.split_once("TW-MAPS\n").unwrap_or((text, ""));
     let mut unknown = 0.;
     let mut anonymous_named = false;
-    let mut site_periods: BTreeMap<(String, String, &'static str), f64> = BTreeMap::new();
+    let mut site_periods: BTreeMap<(String, String, String), f64> = BTreeMap::new();
     for line in summary.lines() {
         let mut words = line.split_whitespace();
-        let (Some(count), Some(dso), Some(symbol)) = (words.next(), words.next(), words.next())
+        let (Some(count), Some(dso), Some(first_sym)) = (words.next(), words.next(), words.next())
         else {
             continue;
         };
@@ -666,14 +768,19 @@ pub fn report(text: &str, sample: Sample, event: &str) -> Result<Sampling> {
             continue;
         };
         if n.is_finite() && n >= 0. {
-            let key = bucket(dso, symbol);
+            let mut symbol = first_sym.to_owned();
+            for w in words {
+                symbol.push(' ');
+                symbol.push_str(w);
+            }
+            let key = bucket(dso, &symbol);
             if dso == "[unknown]" && key == "other" {
                 unknown += n;
             }
             anonymous_named |= key == "jit_anon" || dso.contains("tw-pe:");
             *periods.entry(key.into()).or_default() += n;
             *site_periods
-                .entry((dso.to_owned(), symbol.to_owned(), key))
+                .entry((dso.to_owned(), symbol, key.to_owned()))
                 .or_default() += n;
             total += n;
         }
@@ -683,16 +790,37 @@ pub fn report(text: &str, sample: Sample, event: &str) -> Result<Sampling> {
         "no sample periods: {}",
         text.chars().take(500).collect::<String>()
     );
-    if unknown > 0. && !anonymous_named {
-        unknown -= resolve_unknown(raw, &mut periods, total, unknown).unwrap_or_default();
+    if unknown > 0.
+        && !anonymous_named
+        && let Some((resolved, matched)) = resolve_unknown(raw, &mut periods, total, unknown)
+    {
+        let keep_ratio = ((unknown - resolved) / unknown).clamp(0.0, 1.0);
+        for ((dso, _, b), period) in site_periods.iter_mut() {
+            if dso == "[unknown]" && b == "other" {
+                *period *= keep_ratio;
+            }
+        }
+        site_periods.retain(|_, p| *p > 0.0);
+        for (bucket_name, value) in matched {
+            if value > 0.0 {
+                *site_periods
+                    .entry((
+                        "[resolved]".to_owned(),
+                        format!("[{bucket_name}]"),
+                        bucket_name,
+                    ))
+                    .or_default() += value;
+            }
+        }
+        unknown -= resolved;
     }
     let mut top_sites: Vec<HotSite> = site_periods
         .into_iter()
         .filter(|(_, p)| *p > 0.0)
-        .map(|((dso, symbol, b), period)| HotSite {
+        .map(|((dso, symbol, bucket), period)| HotSite {
             dso,
             symbol,
-            bucket: b.to_owned(),
+            bucket,
             period,
             share_pct: 100.0 * period / total,
         })
@@ -861,5 +989,89 @@ cpu-cycles:u time_enabled=8000000000 time_running=6000000000
         assert!(drift_audit.multiplexed);
         let ratio = drift_audit.insns_vs_baseline.unwrap();
         assert!((ratio - 0.751).abs() < 0.01, "got ratio={ratio}");
+    }
+
+    #[test]
+    fn edge_cases_comma_kv_starved_consistent_time_cpp_symbols_and_resolved_top_sites() {
+        // 1. Comma-grouped time_enabled / time_running must not split on thousands commas.
+        let comma_raw = "\
+  10,000 instructions:u # 4.0 G/sec
+TW-PMU-META
+instructions:u time_enabled=1,000,000,000, time_running=750,000,000;
+";
+        let d = stat_detailed(comma_raw);
+        let ins = &d["instructions"];
+        assert_eq!(ins.time_enabled_ns, Some(1_000_000_000));
+        assert_eq!(ins.time_running_ns, Some(750_000_000));
+        assert_eq!(ins.running_pct, Some(75.0));
+        assert!(ins.scaled);
+
+        // 2. Demangled multi-word C++ symbols must not be truncated at the first space.
+        let cpp = "60 /x/HEX.dll void Foo::bar(int)\n40 /wine/ntdll.so std::vector<int, std::allocator<int>>\n";
+        let s = report(cpp, Sample::default(), "cpu-cycles").unwrap();
+        assert_eq!(s.top_sites[0].symbol, "void Foo::bar(int)");
+        assert_eq!(
+            s.top_sites[1].symbol,
+            "std::vector<int, std::allocator<int>>"
+        );
+
+        // 3. GroupAudit (time_enabled_ns, time_running_ns) must come from one consistent counter.
+        let mixed_time = CounterPair {
+            short: Sample::default(),
+            long: Sample::default(),
+            raw: [
+                "100 instructions:u\n50 cpu-cycles:u\n1.0(ms) task-clock".into(),
+                "1,100 instructions:u\n550 cpu-cycles:u\n2.0(ms) task-clock\nTW-PMU-META\ncpu-cycles:u time_enabled=1000 time_running=750\ntask-clock time_enabled=2000 time_running=2000\n".into(),
+            ],
+            batch: Some("cpu-cycles:u,instructions:u,task-clock".into()),
+            audit: None,
+        };
+        let ma = mixed_time.compute_audit(None);
+        assert_eq!((ma.time_enabled_ns, ma.time_running_ns), (Some(1000), Some(750)));
+        assert_eq!(ma.min_running_pct, Some(75.0));
+        assert!(ma.multiplexed);
+
+        // 5. Starved 3rd event (0.00%) must prevent is_baseline_pair() and flag MULTIPLEXED/SCALED.
+        let starved_pair = CounterPair {
+            short: Sample::default(),
+            long: Sample::default(),
+            raw: [
+                "100 instructions:u\n50 cpu-cycles:u\n0 branch-misses:u (0.00%)".into(),
+                "2,100 instructions:u\n1,050 cpu-cycles:u\n0 branch-misses:u ( 0.0% )".into(),
+            ],
+            batch: Some("cpu-cycles:u,instructions:u,branch-misses:u".into()),
+            audit: None,
+        };
+        assert!(!starved_pair.is_baseline_pair());
+        assert_eq!(starved_pair.hw_event_count(), 3);
+        let sa = starved_pair.compute_audit(None);
+        assert!(sa.any_scaled);
+        assert!(sa.multiplexed);
+        assert_eq!(sa.min_running_pct, Some(0.0));
+
+        // 6a. CSV swapped (enabled, running) order and spaced 0.0% rejection.
+        let csv = "\
+500000,instructions,1000000000,750000000,# 4.0 G/sec
+0,branch-misses,( 0.0% ),# 0 /sec
+";
+        let cd = stat_detailed(csv);
+        assert!(!cd.contains_key("branch-misses"));
+        assert!(has_starved_counter(csv));
+        assert_eq!(cd["instructions"].time_running_ns, Some(750_000_000));
+        assert_eq!(cd["instructions"].time_enabled_ns, Some(1_000_000_000));
+        assert_eq!(cd["instructions"].running_pct, Some(75.0));
+        assert!(cd["instructions"].scaled);
+
+        // 6b. resolve_unknown() must keep top_sites buckets aligned with Sampling.periods.
+        let raw_res = "100 [unknown] x\nTW-MAPS\n5 100-200 rwxp\n5 300-400 r-xp [anon:tw-pe:hex.dll]\nTW-PCS\n5 0x123 30\n5 0x345 45\n6 0x123 25\n";
+        let sr = report(raw_res, Sample::default(), "cpu-cycles").unwrap();
+        let top_sum: f64 = sr.top_sites.iter().map(|h| h.period).sum();
+        assert!((top_sum - 100.0).abs() < 1e-6);
+        assert_eq!(sr.top_sites[0].bucket, "hex_dll");
+        assert_eq!(sr.top_sites[0].period, 45.0);
+        assert_eq!(sr.top_sites[1].bucket, "jit_anon");
+        assert_eq!(sr.top_sites[1].period, 30.0);
+        assert_eq!(sr.top_sites[2].bucket, "other");
+        assert_eq!(sr.top_sites[2].period, 25.0);
     }
 }

@@ -201,7 +201,9 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
             .enumerate()
             .filter(|(_, p)| {
                 let a = p.compute_audit(None);
-                !a.any_scaled && !a.warning_present && a.delta_instructions.is_some()
+                !a.any_scaled
+                    && !a.warning_present
+                    && a.delta_instructions.is_some_and(|v| v > 0.0)
             })
             .min_by(|(_, a), (_, b)| {
                 let ab = !a.is_baseline_pair();

@@ -965,7 +965,18 @@ mod tests {
         }
         attachment.forensics = Some(pmu::Forensics {
             stats: vec![
-                // Multiplexed 4-event group listed first to prove baseline preference overrides order.
+                // Zero-delta 2-counter group must NOT be chosen as baseline over positive-delta baseline.
+                pmu::CounterPair {
+                    short: t.row.samples[0].clone(),
+                    long: t.row.samples[1].clone(),
+                    raw: [
+                        "500 instructions # 4.0 G/sec (100.00%)\n250 cpu-cycles # 2.0 GHz (100.00%)".into(),
+                        "500 instructions # 4.0 G/sec (100.00%)\n250 cpu-cycles # 2.0 GHz (100.00%)".into(),
+                    ],
+                    batch: Some("cpu-cycles,instructions".into()),
+                    audit: None,
+                },
+                // Multiplexed 4-event group listed before valid baseline to prove baseline preference overrides order.
                 pmu::CounterPair {
                     short: t.row.samples[0].clone(),
                     long: t.row.samples[1].clone(),

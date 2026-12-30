@@ -726,6 +726,7 @@ trap - EXIT"
                     && pair.is_baseline_pair()
                     && !audit.any_scaled
                     && !audit.warning_present
+                    && audit.delta_instructions.is_some_and(|v| v > 0.0)
                 {
                     baseline_insns = audit.delta_instructions;
                 }
