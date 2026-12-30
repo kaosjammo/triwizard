@@ -16,7 +16,7 @@ Every timed run is gated by untimed `WINEDEBUG=+loaddll` DLL verification, deter
 Physical handsets run unrooted over standard ADB (`shell` UID 2000), isolated inside `/data/local/tmp/triwizard`:
 
 - **Execution mode (`android-direct`)**: Launches Hangover Wine directly via the ARM64 glibc dynamic linker (`ld-linux-aarch64.so.1`) with `--preload libtriwizard_android.so` (path/temp redirection, abstract Unix socket for `wineserver`, and anonymous-memory fallback for private PE sections). PRoot fallback is available when `--android-direct-only` is not set.
-- **Thermal & telemetry gating**: Polls `/sys/class/power_supply/battery`, thermal zones, and CPU frequency policies before and during runs; enforces a cooldown gate between trials.
+- **Thermal & telemetry gating**: Polls `/sys/class/power_supply/battery`, thermal zones, live Android 17+ AIDL ThermalHAL v3 sensors (`dumpsys thermalservice`: `BIG`, `MID`, `LITTLE`, `VIRTUAL-SKIN`, `battery`, `Thermal Status`), and Linux `cpufreq/stats/time_in_state` policy residency (`Active GHz·s` compute-energy proxy and mean MHz) before and during runs; enforces a cooldown gate between trials.
 - **Hardware forensics (`--suite forensics`)**: Collects separate, non-ranked diagnostic passes using Android's `simpleperf stat` (automatic `:u` user-mode fallback for unrooted kernels), `simpleperf record` (1,000 Hz cycle sampling), `HEX_PROFILE=1` virtual-counter breakdowns, and pre-exit `/proc/<pid>/smaps` process-tree PSS/RSS snapshots. If any engine fails timed trials, failures are retained in JSONL and the PMU/smaps forensics pass is skipped.
 - **Device anonymisation**: Raw ADB serial numbers are used strictly for `adb -s` transport and are never written to JSONL logs, HTML reports, terminal summaries, or scrubbed ADB error messages. Devices are exported under deterministic model-based identifiers (for example `pixel-7-pro` and `galaxy-z-fold6`).
 
@@ -26,7 +26,21 @@ All structured OpenTTD benchmark runs are committed as raw JSONL alongside self-
 
 ### Pixel 7 Pro (`pixel-7-pro`, Tensor G2 / GS201, Android 17)
 
-#### Baseline `main` (`pixel7pro-forensics-3`, HEX `c185885`, full PMU + smaps)
+#### Unified HEX v2 release (`pixel7pro-forensics-unified-v2`, HEX `4cbeadc`, full PMU + smaps + ThermalHAL + `time_in_state`)
+
+- **Raw log & dashboard**: [`results/pixel7pro-forensics-unified-v2.jsonl`](results/pixel7pro-forensics-unified-v2.jsonl) · [`reports/pixel7pro-forensics-unified-v2.html`](reports/pixel7pro-forensics-unified-v2.html)
+- **Setup**: Unified HEX commit `4cbeadc` (`hex.dll` SHA-256 `1b51d5110b2c`, consolidating `feat/hex-compat-perf`, `feat/hex-rune-v2-perf`, ARM64X CRT intrinsics, 2× macro-fused AES-CTR, 5 ALCHEMY silicon-cleared fusions, 3-slot `EaCache`, loop-header peeling, and PSS/XSTATE upgrades), 3 shuffled warm iterations, OpenTTD 16.0 `busy-network.sav`, 100,000 − 20 = 99,980 paired ticks, `android-direct`, **0 forensics errors across all 6 engines** (including `HEX_PROFILE=1` and restored `hex-stage3a` 3/3 PASS), all 18/18 saves matching canonical SHA-256 `2195e19eb756b5693f5fabec7e5c719d42e50daff0e7e9342cfd2f03aab02a7e`.
+
+| Engine | Binary SHA-256 (prefix) | Median 100k Wall | Median Paired Δ | Median ticks/s | vs FEX (TSO=1) | vs Native | Cycles (100k−20t)* | Insns (100k−20t)* | IPC* | 9-PID PSS (100k) | Peak BIG °C | Policy GHz·s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Native ARM64 | `65a9ca9aeb01` (exe) | 4.739 s | 2.430 s | 41,136 | 204.7% | 100.0% | 7.26B | 15.04B | 2.07 | 153.1 MiB | 75 °C | 30.77 |
+| **HEX v2 (TSO=1, `4cbeadc`)** | `1b51d5110b2c` | **7.155 s** | **4.273 s** | **23,400** | **116.4%** | **56.9%** | **12.61B** | **30.87B** | **2.45** | **184.5 MiB** | **77 °C** | **41.99** |
+| FEX (TSO=0) | `c374dbee9a58` | 7.305 s | 4.437 s | 22,535 | 112.1% | 54.8% | 13.40B | 32.28B | 2.41 | 188.1 MiB | 80 °C | 43.67 |
+| FEX (TSO=1) | `c374dbee9a58` | 7.711 s | 4.975 s | 20,097 | 100.0% | 48.9% | 14.30B | 35.79B | 2.50 | 189.4 MiB | 79 °C | 45.18 |
+| Box64EC | `16efb02c7c16` | 8.279 s | 5.577 s | 17,929 | 89.2% | 43.6% | 15.41B | 36.12B | 2.34 | 271.5 MiB | 81 °C | 47.64 |
+| HEX Stage 3A (`4cbeadc`) | `1b51d5110b2c` | 68.147 s | 60.727 s | 1,646 | 8.2% | 4.0% | 172.52B | 320.13B | 1.86 | 200.3 MiB | 85 °C | 338.04 |
+
+#### Earlier `main` baseline (`pixel7pro-forensics-3`, HEX `c185885`, full PMU + smaps)
 
 - **Raw log & dashboard**: [`results/pixel7pro-forensics-3.jsonl`](results/pixel7pro-forensics-3.jsonl) · [`reports/pixel7pro-forensics-3.html`](reports/pixel7pro-forensics-3.html)
 - **Setup**: HEX commit `c185885` (`hex.dll` SHA-256 `073f654b2e10`), 3 shuffled warm iterations, OpenTTD 16.0 `busy-network.sav`, 100,000 − 20 = 99,980 paired ticks, `android-direct`, all 18/18 saves matching canonical SHA-256 `2195e19eb756b5693f5fabec7e5c719d42e50daff0e7e9342cfd2f03aab02a7e`.
@@ -130,7 +144,7 @@ See [`docs/android-lab.md`](docs/android-lab.md) for detailed Android lab operat
 cargo test --locked
 ```
 
-The test suite (45 tests) verifies schema invariants, device-serial anonymisation, OpenTTD save parsing and canonicalisation, PMU/smaps parsers, report rendering, and historical archive integrity.
+The test suite (46 tests) verifies schema invariants, device-serial anonymisation, OpenTTD save parsing and canonicalisation, PMU/smaps/ThermalHAL/`time_in_state` parsers, report rendering, and historical archive integrity. See [`COORDINATION.md`](COORDINATION.md) for the autonomous HEX ↔ TRIWIZARD ↔ ALCHEMY verification workflow.
 
 ## AI-assisted development
 

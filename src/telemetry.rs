@@ -4,7 +4,11 @@ use super::*;
 pub struct Reading {
     pub uptime_s: f64,
     pub thermal_c: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal_status: Option<u8>,
     pub policies: Vec<Policy>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub time_in_state_ms: BTreeMap<String, BTreeMap<String, u64>>,
     pub battery_c: Option<f64>,
     pub status: Option<String>,
     pub usb: Option<bool>,
@@ -13,6 +17,12 @@ pub struct Reading {
     pub voltage_uv: Option<i64>,
     pub current_ua: Option<i64>,
     pub memory: Option<Memory>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClusterEnergy {
+    pub active_s: f64,
+    pub ghz_s: f64,
+    pub mean_mhz: f64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Policy {
@@ -34,12 +44,33 @@ impl Reading {
             .iter()
             .filter(|(k, _)| {
                 let key = k.to_lowercase();
-                ["cpu", "soc", "ap_therm", "cluster", "tsens"]
+                ["cpu", "soc", "ap_therm", "cluster", "tsens", "virtual-skin"]
                     .iter()
                     .any(|s| key.contains(s))
             })
             .map(|(_, v)| *v)
             .reduce(f64::max)
+    }
+    pub fn cpu_big_c(&self) -> Option<f64> {
+        self.thermal_c
+            .iter()
+            .find(|(k, _)| {
+                let low = k.to_lowercase();
+                low.ends_with("/big") || low == "big"
+            })
+            .map(|(_, v)| *v)
+    }
+    pub fn skin_c(&self) -> Option<f64> {
+        let find = |pred: fn(&str) -> bool| {
+            self.thermal_c
+                .iter()
+                .find(|(k, _)| pred(&k.to_lowercase()))
+                .map(|(_, v)| *v)
+        };
+        find(|k| k.ends_with("/virtual-skin") || k == "virtual-skin")
+            .or_else(|| find(|k| k.contains("virtual-skin")))
+            .or_else(|| find(|k| k.ends_with("/skin")))
+            .or_else(|| find(|k| k.contains("quiet_therm")))
     }
     pub fn big(&self) -> Option<f64> {
         self.policies
@@ -68,6 +99,29 @@ pub fn parse(raw: &str) -> Reading {
                     }
                     if (-40.0..=160.).contains(&temp) {
                         r.thermal_c.insert(format!("{id}/{kind}"), temp);
+                    }
+                }
+            }
+            ["THERM_STATUS", n] => {
+                r.thermal_status = n.parse::<u8>().ok();
+            }
+            ["THERM", name, n] => {
+                if let Ok(temp) = n.parse::<f64>()
+                    && (-40.0..=160.).contains(&temp)
+                    && temp != 0.0
+                {
+                    r.thermal_c.insert(format!("thermalservice/{name}"), temp);
+                }
+            }
+            ["TSTATE", pol, pairs @ ..] => {
+                let entry = r.time_in_state_ms.entry((*pol).to_string()).or_default();
+                for pair in pairs {
+                    if let Some((khz, ticks)) = pair.split_once(':')
+                        && khz.parse::<u32>().is_ok()
+                        && let Ok(t) = ticks.parse::<u64>()
+                    {
+                        // Linux cpufreq time_in_state is reported in 10ms USER_HZ ticks.
+                        entry.insert(khz.to_string(), t.saturating_mul(10));
                     }
                 }
             }
@@ -164,6 +218,55 @@ pub fn energy(samples: &[Reading]) -> Option<f64> {
     }
     (total > 0.).then_some(total)
 }
+
+/// Compute per-policy wall residency, frequency-integrated GHz-seconds (hardware
+/// policy-residency compute-energy proxy from Linux `cpufreq/stats/time_in_state` deltas;
+/// includes idle ticks within each policy), and mean frequency in MHz.
+pub fn cluster_ghz_s(start: &Reading, end: &Reading) -> BTreeMap<String, ClusterEnergy> {
+    let mut out = BTreeMap::new();
+    for (pol, end_map) in &end.time_in_state_ms {
+        let Some(start_map) = start.time_in_state_ms.get(pol) else {
+            continue;
+        };
+        let mut active_ms = 0u64;
+        let mut khz_ms = 0f64;
+        for (khz_str, &end_ms) in end_map {
+            let Ok(khz) = khz_str.parse::<u32>() else {
+                continue;
+            };
+            let start_ms = start_map.get(khz_str).copied().unwrap_or(0);
+            if let Some(delta_ms) = end_ms.checked_sub(start_ms)
+                && delta_ms > 0
+            {
+                active_ms = active_ms.saturating_add(delta_ms);
+                khz_ms += (khz as f64) * (delta_ms as f64);
+            }
+        }
+        if active_ms > 0 {
+            let active_s = active_ms as f64 / 1000.0;
+            let ghz_s = khz_ms / 1e9;
+            let mean_mhz = (khz_ms / active_ms as f64) / 1000.0;
+            out.insert(
+                pol.clone(),
+                ClusterEnergy {
+                    active_s,
+                    ghz_s,
+                    mean_mhz,
+                },
+            );
+        }
+    }
+    out
+}
+
+pub fn total_active_ghz_s(start: &Reading, end: &Reading) -> Option<f64> {
+    let clusters = cluster_ghz_s(start, end);
+    if clusters.is_empty() {
+        return None;
+    }
+    let total: f64 = clusters.values().map(|c| c.ghz_s).sum();
+    (total > 0.0).then_some(total)
+}
 #[derive(PartialEq, Debug)]
 pub enum Gate {
     Ready,
@@ -230,5 +333,36 @@ mod tests {
             })
         );
         assert_eq!(parse(&format!("{one}PID 3")).memory, None);
+    }
+    #[test]
+    fn thermalservice_and_time_in_state_deltas() {
+        let a = parse(
+            "UP 100.0\nTHERM_STATUS 0\nTHERM BIG 52.5\nTHERM VIRTUAL-SKIN 33.4\nTSTATE policy0 300000:100 1800000:50\nTSTATE policy6 500000:200 2850000:10\n",
+        );
+        let b = parse(
+            "UP 102.0\nTHERM_STATUS 1\nTHERM BIG 68.0\nTHERM VIRTUAL-SKIN 38.2\nTSTATE policy0 300000:150 1800000:100\nTSTATE policy6 500000:200 2850000:110\n",
+        );
+        assert_eq!(a.thermal_status, Some(0));
+        assert_eq!(b.thermal_status, Some(1));
+        assert_eq!(b.cpu_big_c(), Some(68.0));
+        assert_eq!(b.skin_c(), Some(38.2));
+        assert_eq!(b.soc(), Some(38.2));
+        let clusters = cluster_ghz_s(&a, &b);
+        let big = clusters.get("policy6").expect("policy6 delta");
+        assert!((big.active_s - 1.0).abs() < 1e-6);
+        assert!((big.ghz_s - 2.85).abs() < 1e-6);
+        assert!((big.mean_mhz - 2850.0).abs() < 1e-6);
+        let total = total_active_ghz_s(&a, &b).expect("total ghz_s");
+        // policy0: 0.5s * 0.3GHz + 0.5s * 1.8GHz = 1.05 GHz*s; policy6: 2.85 GHz*s -> 3.90
+        assert!((total - 3.90).abs() < 1e-6);
+
+        // Scientific-notation ThermalHAL sentinels and NaN must be rejected, and exact
+        // virtual-skin must take priority over quiet_therm / thermal_zone ASCII order.
+        let c = parse(
+            "THERM BAD_MIN -3.4028235E38\nTHERM BAD_NAN NaN\nZONE 0 quiet_therm 29000\nTHERM VIRTUAL-SKIN 36.5\n",
+        );
+        assert!(!c.thermal_c.contains_key("thermalservice/BAD_MIN"));
+        assert!(!c.thermal_c.contains_key("thermalservice/BAD_NAN"));
+        assert_eq!(c.skin_c(), Some(36.5));
     }
 }

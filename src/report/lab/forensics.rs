@@ -80,6 +80,81 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
     }
     out.push_str(END);
     out.push_str(&bars("Median ticks/s", &chart, "unscored"));
+    let has_thermal_or_ghz = engines.values().flatten().any(|t| {
+        t.row.samples.iter().any(|s| {
+            s.telemetry.iter().any(|r| {
+                r.cpu_big_c().is_some()
+                    || r.skin_c().is_some()
+                    || r.thermal_status.is_some()
+                    || !r.time_in_state_ms.is_empty()
+            })
+        })
+    });
+    if has_thermal_or_ghz {
+        out.push_str("<h3>Thermal &amp; compute-energy telemetry</h3><p>Peak AIDL ThermalHAL temperatures, worst Thermal Status, and frequency-integrated active GHz·s (from Linux cpufreq time_in_state deltas) across verified long-leg launches.</p>");
+        table(
+            out,
+            &[
+                "Peak BIG °C",
+                "Peak Skin °C",
+                "Peak Battery °C",
+                "Max Thermal Status",
+                "Median Active GHz·s",
+                "Peak Cluster Mean MHz",
+            ],
+        );
+        for (&e, ts) in &engines {
+            let long_samples: Vec<_> = ts
+                .iter()
+                .filter(|t| valid_trial(t))
+                .filter_map(|t| t.row.samples.get(1))
+                .collect();
+            let readings: Vec<&Reading> = long_samples.iter().flat_map(|s| &s.telemetry).collect();
+            let peak_big = readings
+                .iter()
+                .filter_map(|r| r.cpu_big_c().or_else(|| r.soc()))
+                .reduce(f64::max);
+            let peak_skin = readings.iter().filter_map(|r| r.skin_c()).reduce(f64::max);
+            let peak_bat = readings.iter().filter_map(|r| r.battery_c).reduce(f64::max);
+            let max_status = readings.iter().filter_map(|r| r.thermal_status).max();
+            let ghz_s = stats::median(
+                long_samples
+                    .iter()
+                    .filter_map(|s| {
+                        let first = s.telemetry.first()?;
+                        let last = s.telemetry.last()?;
+                        total_active_ghz_s(first, last)
+                    })
+                    .collect(),
+            );
+            let peak_cluster_mhz = stats::median(
+                long_samples
+                    .iter()
+                    .filter_map(|s| {
+                        let first = s.telemetry.first()?;
+                        let last = s.telemetry.last()?;
+                        cluster_ghz_s(first, last)
+                            .values()
+                            .map(|c| c.mean_mhz)
+                            .reduce(f64::max)
+                    })
+                    .collect(),
+            );
+            write!(
+                out,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                name(e),
+                display(peak_big),
+                display(peak_skin),
+                display(peak_bat),
+                max_status.map_or_else(|| "—".into(), |v| v.to_string()),
+                display(ghz_s),
+                display(peak_cluster_mhz),
+            )
+            .unwrap();
+        }
+        out.push_str(END);
+    }
     for t in rows {
         if let Some(err) = &t.row.failure {
             write!(out, "<pre>{} · {}</pre>", name(&t.row.engine), esc(err)).unwrap();

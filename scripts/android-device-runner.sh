@@ -23,11 +23,35 @@ sense() {
             echo "ZONE ${z##*/} $kind $temp"
         fi
     done
+    # Android 17+ blocks UID 2000 from /sys/class/thermal/thermal_zone*; capture live
+    # AIDL ThermalHAL readings from dumpsys thermalservice as a first-class fallback.
+    dumpsys thermalservice 2>/dev/null | awk '
+        /^Thermal Status:/ { print "THERM_STATUS " $3 }
+        /Current temperatures from HAL:/ { live=1; next }
+        /Temperature\{mValue=/ {
+            val=""; name="";
+            if (match($0, /mValue=[^,}]+/)) val=substr($0, RSTART+7, RLENGTH-7);
+            if (match($0, /mName=[^,}]+/)) {
+                name=substr($0, RSTART+6, RLENGTH-6);
+                gsub(/[[:space:]]+/, "_", name);
+            }
+            if (val != "" && name != "") {
+                if (live || !(name in seen)) { vals[name]=val; seen[name]=1; }
+            }
+        }
+        END { for (n in vals) print "THERM " n " " vals[n] }
+    ' || :
     for p in /sys/devices/system/cpu/cpufreq/policy*; do
         if read -r cpus 2>/dev/null <"$p/related_cpus" &&
             read -r cur 2>/dev/null <"$p/scaling_cur_freq" &&
             read -r max 2>/dev/null <"$p/scaling_max_freq"; then
             echo "FREQ ${p##*/} $cur $max $cpus"
+        fi
+        if [ -r "$p/stats/time_in_state" ]; then
+            awk -v pol="${p##*/}" '
+                NF==2 && $2+0 > 0 { out = out " " $1 ":" $2 }
+                END { if (out != "") print "TSTATE " pol out }
+            ' "$p/stats/time_in_state" 2>/dev/null || :
         fi
     done
 }

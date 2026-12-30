@@ -6,8 +6,48 @@ Reproduced on a physical **Pixel 7 Pro** (`pixel-7-pro`, Tensor G2 / GS201, Andr
 
 | Branch | Commit | `hex.dll` SHA-256 |
 |---|---|---|
-| `feat/hex-compat-perf` | `8eee655` | `b362e79d19d0cc476cbf50cd3fe56567c0e16ccab4711f05c1e3a1505cb346e0` |
-| `feat/hex-rune-v2-perf` | `4fc67be` | `eb33696408ecd7b4895a7195ccc01753d4b15dd13a492515e5bfe77815dfe9b8` |
+| **Unified `main` (`feat/hex-unified-v2`)** | **`66aaad2` / `4cbeadc`** | `1a5fca41ad5e...` (5-round sustained) · `1b51d5110b2c...` (review-hardened final sanity & 100k forensics) |
+| `feat/hex-compat-perf` (preserved experimental) | `8eee655` | `b362e79d19d0cc476cbf50cd3fe56567c0e16ccab4711f05c1e3a1505cb346e0` |
+| `feat/hex-rune-v2-perf` (preserved experimental) | `4fc67be` | `eb33696408ecd7b4895a7195ccc01753d4b15dd13a492515e5bfe77815dfe9b8` |
+
+## 0. Unified HEX v2 — 5-Round Sustained Thermal, Energy & 17-Kernel Suite (`scripts/run-sustained-thermal.sh`)
+
+Captured on physical `pixel-7-pro` across 5 continuous rounds per engine (15 s cooldown between engines) comparing Native ARM64, **HEX v2 (`HEX_CRT_INTRINSICS=1`)**, **HEX v2 opt-out (`HEX_CRT_INTRINSICS=0`)**, FEX (TSO=1), and Box64EC. All 17/17 kernels matched FEX-TSO1's deterministic 64-bit CRC bit-for-bit, and all 4 compatibility/ISA/3D probes (`compat_api_probe`, `gfx3d_api_probe` 10/10 HLSL, `isa_sse42_bmi2` `23.84 ms`, `isa_avx2_fma3` `5.88 ms`) passed.
+
+| Workload | Native (ms) | **HEX v2** (ms) | HEX noCRT (ms) | FEX TSO=1 (ms) | Box64EC (ms) | HEX % Native | HEX vs FEX-1 | HEX vs Box64 | CRC |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `app_3d_rasterizer` | 32.13 | **85.56** | 101.24 | 79.52 | 156.71 | 37.6% | 0.93× | **1.83×** | EXACT |
+| `app_aes128_hw` | 14.53 | **15.99** | 15.95 | 23.23 | 32.76 | **90.9%** | **1.45×** | **2.05×** | EXACT (`aes_hw=1`) |
+| `app_chacha20` | 28.22 | 32.97 | 32.20 | 31.14 | 27.82 | 85.6% | 0.94× | 0.84× | EXACT |
+| `app_json_sql_btree` | 16.18 | 18.27 | 17.65 | 16.46 | 19.03 | 88.6% | 0.90× | **1.04×** | EXACT |
+| `app_lz4_compress` | 51.53 | **61.35** | 70.17 | 69.42 | 97.25 | 84.0% | **1.13×** | **1.59×** | EXACT |
+| `branch_vtable_vm` | 35.56 | **50.51** | 52.73 | 53.69 | 73.14 | 70.4% | **1.06×** | **1.45×** | EXACT |
+| `fp32_scalar_nbody` | 53.25 | **101.35** | 103.23 | 121.16 | 90.90 | 52.5% | **1.20×** | 0.90× | EXACT |
+| `fp32_simd_raytrace` | 1.76 | **4.70** | 4.94 | 4.13 | 5.70 | 37.5% | 0.88× | **1.21×** | EXACT |
+| `fp64_scalar_matmul` | 2.75 | 7.15 | 7.15 | 6.53 | 6.21 | 38.5% | 0.91× | 0.87× | EXACT |
+| `int_crypto_hash` | 9.84 | **12.84** | 12.89 | 14.37 | 15.20 | 76.7% | **1.12×** | **1.18×** | EXACT |
+| `int_simd_image` | 400.52 | 494.74 | 494.07 | 474.29 | 492.93 | 81.0% | 0.96× | 1.00× | EXACT |
+| `jit_footprint` | 3.08 | **21.44** | 20.67 | 37.84 | 38.55 | 14.4% | **1.77×** | **1.80×** | EXACT |
+| `mem_ptr_chase` | 286.06 | **280.95** | 288.26 | 286.49 | 285.36 | **101.8%** | **1.02×** | **1.02×** | EXACT |
+| `mem_stream_unaligned` | 5.28 | **6.49** | 6.36 | 25.38 | 6.26 | 81.3% | **3.91×** | 0.96× | EXACT |
+| `mt_lock_contention` | 56.32 | 105.57 | **48.92** | 63.45 | 109.84 | 53.3% | 0.60× | **1.04×** | EXACT |
+| `mt_parallel_compute` | 19.18 | **22.10** | 20.50 | 24.48 | 27.38 | 86.8% | **1.11×** | **1.24×** | EXACT |
+| `x87_legacy_fp` | 3.83 | **7.29** | 7.32 | 50.42 | 8.20 | 52.6% | **6.92×** | **1.12×** | EXACT |
+| **Geomean (17 kernels)** | **100.0%** | **60.7% Nat** | — | — | — | **60.7%** | **1.25×** | **1.20×** | **17/17 EXACT** |
+
+*Post-review sanity check on final `4cbeadc` (`1b51d5110b2c`) confirmed identical/improved timings after the SEH `stp`-before-increment fix: `app_aes128_hw` `15.56–15.88 ms`, `mem_stream_unaligned` `4.07–5.14 ms` (beating Native `5.28 ms`), `app_3d_rasterizer` `85.30 ms`, `branch_vtable_vm` `50.46 ms`, `int_simd_image` `494.3–494.5 ms`.*
+
+### Sustained Thermal & Policy-Residency Energy Proxy (5 Continuous Rounds)
+
+| Engine | Total Wall | R1 Sum | R5 Sum | R1 → R5 Drift | Peak BIG °C | Peak Skin °C (Δ) | Thermal Status | Total Policy GHz·s | BIG Mean MHz |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Native ARM64 | 52.9 s | 1,037 ms | 1,025 ms | −1.2% | 36.0 °C | 30.2 °C (+0.1) | 0 | 115.32 | 869 |
+| **HEX v2 (`CRT=1`)** | 55.2 s | 1,378 ms | **1,329 ms** | **−3.6%** | **38.0 °C** | **30.7 °C (+0.2)** | **0** | **125.08** | 913 |
+| HEX v2 (`CRT=0`) | 53.9 s | 1,381 ms | 1,293 ms | −6.4% | 37.0 °C | 30.4 °C (+0.1) | 0 | 123.26 | 927 |
+| FEX (TSO=1) | 54.7 s | 1,371 ms | 1,421 ms | +3.6% | 37.0 °C | 30.7 °C (−0.7) | 0 | 125.55 | 945 |
+| Box64EC | 54.1 s | 1,501 ms | 1,536 ms | +2.3% | 40.0 °C | 31.5 °C (+0.2) | 0 | 159.08 | 1,166 |
+
+*(Note: `mt_lock_contention` exhibits high run-to-run big.LITTLE thread-placement variance across short 50–100 ms windows — e.g., `48.92 ms` on `hex-v2-nocrt` vs `105.57 ms` on `hex-v2`.)*
 
 ## 1. Compatibility, ISA, and 3D API probes
 

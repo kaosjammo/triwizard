@@ -2,7 +2,7 @@ use super::*;
 mod forensics;
 use crate::{
     experiment::{Trial, paired},
-    telemetry::{Reading, energy},
+    telemetry::{Reading, cluster_ghz_s, energy, total_active_ghz_s},
 };
 
 const HEAD: &str = r#"<!doctype html><html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TRIWIZARD · Device lab</title>
@@ -225,8 +225,11 @@ fn sustained(out: &mut String, t: &Trial) {
     let mut finishes = vec![];
     let mut elapsed = 0.;
     let mut soc = vec![];
+    let mut cpu_big = vec![];
+    let mut skin = vec![];
     let mut battery = vec![];
     let mut clocks = vec![];
+    let mut max_status: Option<u8> = None;
     for s in &t.row.samples {
         elapsed = s.elapsed_s.unwrap_or(elapsed + s.wall_s);
         finishes.push((elapsed, s.ticks.unwrap()));
@@ -236,11 +239,20 @@ fn sustained(out: &mut String, t: &Trial) {
                 if let Some(n) = r.soc() {
                     soc.push((x, n));
                 }
+                if let Some(n) = r.cpu_big_c() {
+                    cpu_big.push((x, n));
+                }
+                if let Some(n) = r.skin_c() {
+                    skin.push((x, n));
+                }
                 if let Some(n) = r.battery_c {
                     battery.push((x, n));
                 }
                 if let Some(n) = r.big() {
                     clocks.push((x, n));
+                }
+                if let Some(st) = r.thermal_status {
+                    max_status = Some(max_status.map_or(st, |prev| prev.max(st)));
                 }
             }
         }
@@ -274,13 +286,23 @@ fn sustained(out: &mut String, t: &Trial) {
             "<p>First and last 5 min comparison needs ten minutes of completed windows.</p>",
         );
     }
+    if let Some(st) = max_status {
+        write!(out, "<p>Peak ThermalHAL status · {st}</p>").unwrap();
+    }
     out.push_str("<div class='grid'>");
-    for (label, points) in [
+    let mut series = vec![
         ("Rolling 60 s · ticks/s", rates),
         ("SoC / CPU · °C", soc),
         ("Battery · °C", battery),
         ("Big core · MHz", clocks),
-    ] {
+    ];
+    if !cpu_big.is_empty() {
+        series.push(("CPU big · °C", cpu_big));
+    }
+    if !skin.is_empty() {
+        series.push(("Skin · °C", skin));
+    }
+    for (label, points) in series {
         out.push_str(&trend_line(label, &points, elapsed));
     }
     out.push_str("</div>");
@@ -374,9 +396,10 @@ fn group(out: &mut String, w: &str, cache: &str, rows: &[&Trial]) {
     let native = reference("native");
     let fex = reference("fex");
     let mut native_speed = vec![];
-    let (mut speed, mut pss, mut rss, mut power) = (vec![], vec![], vec![], vec![]);
+    let (mut speed, mut pss, mut rss, mut power, mut ghz_bars) =
+        (vec![], vec![], vec![], vec![], vec![]);
     let mut table = format!(
-        "<div class='scroll'><table><thead><tr><th>Engine</th><th>Verified</th><th>Median {unit}</th><th>% of Native ARM64</th><th>% of FEX</th><th>Peak private dirty MiB</th><th>mWh / launch</th></tr></thead><tbody>"
+        "<div class='scroll'><table><thead><tr><th>Engine</th><th>Verified</th><th>Median {unit}</th><th>% of Native ARM64</th><th>% of FEX</th><th>Peak private dirty MiB</th><th>Peak BIG / Skin °C</th><th>Active GHz·s</th><th>mWh / launch</th></tr></thead><tbody>"
     );
     for (e, ts) in engines {
         let ok = ts.iter().filter(|t| valid_trial(t)).count();
@@ -404,6 +427,31 @@ fn group(out: &mut String, w: &str, cache: &str, rows: &[&Trial]) {
         };
         pss.push((e.into(), peak(|m| m.pss_kib)));
         rss.push((e.into(), peak(|m| m.rss_kib)));
+        let peak_big = readings
+            .iter()
+            .filter_map(|r| r.cpu_big_c().or_else(|| r.soc()))
+            .reduce(f64::max);
+        let peak_skin = readings
+            .iter()
+            .filter_map(|r| r.skin_c())
+            .reduce(f64::max);
+        let therm_cell = match (peak_big, peak_skin) {
+            (Some(b), Some(s)) => format!("{b:.1} / {s:.1}"),
+            (Some(b), None) => format!("{b:.1} / —"),
+            (None, Some(s)) => format!("— / {s:.1}"),
+            (None, None) => "—".into(),
+        };
+        let ghz_s = stats::median(
+            samples
+                .iter()
+                .filter_map(|s| {
+                    let first = s.telemetry.first()?;
+                    let last = s.telemetry.last()?;
+                    total_active_ghz_s(first, last)
+                })
+                .collect(),
+        );
+        ghz_bars.push((e.into(), ghz_s));
         let energy = samples
             .iter()
             .map(|s| energy(&s.telemetry))
@@ -426,13 +474,14 @@ fn group(out: &mut String, w: &str, cache: &str, rows: &[&Trial]) {
         };
         write!(
             table,
-            "<tr><td>{}{suffix}</td><td>{ok}/{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{battery}</td></tr>",
+            "<tr><td>{}{suffix}</td><td>{ok}/{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{therm_cell}</td><td>{}</td><td>{battery}</td></tr>",
             esc(engine_label(e)),
             ts.len(),
             display(v),
             pct(n),
             pct(f),
-            display(peak(|m| m.private_dirty_kib))
+            display(peak(|m| m.private_dirty_kib)),
+            display(ghz_s)
         )
         .unwrap();
     }
@@ -442,6 +491,9 @@ fn group(out: &mut String, w: &str, cache: &str, rows: &[&Trial]) {
     if rows[0].hardware.is_object() {
         out.push_str(&bars("Process tree · peak PSS MiB", &pss, "N/A"));
         out.push_str(&bars("Process tree · peak RSS MiB", &rss, "N/A"));
+        if ghz_bars.iter().any(|(_, v)| v.is_some()) {
+            out.push_str(&bars("Compute energy proxy · active GHz·s", &ghz_bars, "N/A"));
+        }
         out.push_str(&bars("Battery estimate · mWh / launch", &power, "N/A"));
     }
     write!(out, "</div>{table}</tbody></table></div>").unwrap();
@@ -978,6 +1030,8 @@ mod tests {
             "Steady-state gameplay",
             "peak PSS",
             "peak RSS",
+            "Peak BIG / Skin °C",
+            "Active GHz·s",
         ] {
             assert!(html.contains(token), "{token}");
         }
