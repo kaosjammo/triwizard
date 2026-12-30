@@ -262,7 +262,7 @@ pid=$!
         memory "$pid"
         if [ "$pass" = record ]; then
             for child in $(descendants "$pid"); do
-                awk -v p="$child" '$2 ~ /^rwx/ || /tw-pe:/ || /\.(exe|dll)$/ { print p,$1,$2,$6 }' \
+                awk -v p="$child" '$2 ~ /^rwx/ || /tw-pe:/ || tolower($0) ~ /\.(exe|dll)$/ { print p,$1,$2,$6 }' \
                     "/proc/$child/maps" 2>/dev/null >>"$lane/pc-maps" || :
             done
         fi

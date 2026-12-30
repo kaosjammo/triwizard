@@ -834,8 +834,8 @@ fn parse_jit_map(text: &str) -> Vec<JitMapEntry> {
     entries
 }
 
-fn lookup_jit_entry(entries: &[JitMapEntry], ip: u64) -> Option<&JitMapEntry> {
-    if entries.is_empty() {
+fn lookup_jit_entry(entries: &[JitMapEntry], max_len: u64, ip: u64) -> Option<&JitMapEntry> {
+    if entries.is_empty() || max_len == 0 {
         return None;
     }
     let idx = entries.partition_point(|e| e.host_start <= ip);
@@ -846,7 +846,7 @@ fn lookup_jit_entry(entries: &[JitMapEntry], ip: u64) -> Option<&JitMapEntry> {
             if best.is_none_or(|b| e.seq > b.seq) {
                 best = Some(e);
             }
-        } else if ip.saturating_sub(e.host_start) > 256 * 1024 {
+        } else if ip.saturating_sub(e.host_start) >= max_len {
             break;
         }
     }
@@ -879,6 +879,11 @@ fn resolve_guest_sites(
     if jit_entries.is_empty() || total <= 0.0 {
         return (vec![], None);
     }
+    let max_len = jit_entries
+        .iter()
+        .map(|e| e.host_end.saturating_sub(e.host_start))
+        .max()
+        .unwrap_or(0);
     let hex = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok();
     // Map each PID's PE modules to their [min_lo, max_hi) image spans for guest RIP -> module+RVA.
     let mut mod_spans: BTreeMap<(&str, String), (u64, u64)> = BTreeMap::new();
@@ -918,6 +923,7 @@ fn resolve_guest_sites(
         BTreeMap::new();
     let mut attributed = 0.0f64;
     let mut observed_rwx = 0.0f64;
+    let mut pcs_total = 0.0f64;
     for line in pcs.lines() {
         let mut fields = line.split_whitespace();
         let (Some(pid), Some(ip_s), Some(per_s)) = (fields.next(), fields.next(), fields.next())
@@ -928,24 +934,43 @@ fn resolve_guest_sites(
             continue;
         };
         let period = period_u64 as f64;
-        if let Some(rwx) = rwx_by_pid.get(pid)
-            && rwx.iter().any(|r| r.contains(&ip))
-        {
+        pcs_total += period;
+        let in_rwx = rwx_by_pid
+            .get(pid)
+            .is_some_and(|rwx| rwx.iter().any(|r| r.contains(&ip)));
+        if in_rwx {
             observed_rwx += period;
         }
-        if let Some(entry) = lookup_jit_entry(&jit_entries, ip) {
+        // When RWX maps are present, require this PID's PC to lie in an RWX JIT mapping so
+        // overlapping VAs from other Wine/helper processes are never falsely attributed.
+        if !rwx_by_pid.is_empty() && !in_rwx {
+            continue;
+        }
+        if let Some(entry) = lookup_jit_entry(&jit_entries, max_len, ip) {
             attributed += period;
-            let (module, rva, location) = if let Some((m, lo, _)) = by_pid_mods
-                .get(pid)
-                .and_then(|ms| ms.iter().find(|(_, lo, hi)| entry.guest_rip >= *lo && entry.guest_rip < *hi))
-            {
-                let off = entry.guest_rip - *lo;
-                (Some(m.clone()), Some(off), format!("{m}+0x{off:x}"))
-            } else if let (Some(m), Some(off)) = (&entry.hint_module, entry.hint_rva) {
-                (Some(m.clone()), Some(off), format!("{m}+0x{off:x}"))
-            } else {
-                (None, None, format!("guest:0x{:x}", entry.guest_rip))
-            };
+            let matched_mod = by_pid_mods.get(pid).and_then(|ms| {
+                ms.iter()
+                    .find(|(_, lo, hi)| entry.guest_rip >= *lo && entry.guest_rip < *hi)
+            });
+            // Keep hex-rune's authoritative PEB `main+0x<rva>` even when android-direct only
+            // tags `.text` (`ImageBase + 0x1000`), using `TW-MAPS` only for the `.exe` name.
+            let (module, rva, location) =
+                if entry.hint_module.as_deref() == Some("main")
+                    && let Some(hint_rva) = entry.hint_rva
+                {
+                    let mod_name = matched_mod
+                        .map(|(m, _, _)| m.clone())
+                        .unwrap_or_else(|| "main".to_owned());
+                    let loc = format!("{mod_name}+0x{hint_rva:x}");
+                    (Some(mod_name), Some(hint_rva), loc)
+                } else if let Some((m, lo, _)) = matched_mod {
+                    let off = entry.guest_rip - *lo;
+                    (Some(m.clone()), Some(off), format!("{m}+0x{off:x}"))
+                } else if let (Some(m), Some(off)) = (&entry.hint_module, entry.hint_rva) {
+                    (Some(m.clone()), Some(off), format!("{m}+0x{off:x}"))
+                } else {
+                    (None, None, format!("guest:0x{:x}", entry.guest_rip))
+                };
             *agg.entry((location, entry.guest_rip, module, rva, entry.region.clone()))
                 .or_default() += period;
         }
@@ -953,7 +978,11 @@ fn resolve_guest_sites(
     if attributed <= 0.0 {
         return (vec![], None);
     }
-    let jit_denom = if jit_total > 0.0 {
+    // If `simpleperf report --raw-period` fell back to `%` mode (`total ≈ 100.0`), normalize
+    // raw `TW-PCS` periods against `pcs_total` / `observed_rwx` instead of `%` totals.
+    let unit_mismatch = pcs_total > 0.0 && (pcs_total - total).abs() > total * 0.05;
+    let total_denom = if unit_mismatch { pcs_total } else { total };
+    let jit_denom = if !unit_mismatch && jit_total > 0.0 {
         jit_total
     } else if observed_rwx > 0.0 {
         observed_rwx
@@ -970,7 +999,7 @@ fn resolve_guest_sites(
             rva,
             region,
             period,
-            share_pct: 100.0 * period / total,
+            share_pct: 100.0 * period / total_denom,
             jit_share_pct: (jit_denom > 0.0).then_some(100.0 * period / jit_denom),
         })
         .collect();
@@ -1364,5 +1393,41 @@ TW-JIT-MAP
         assert_eq!(s.top_guest_sites[2].location, "guest:0x7fff10003333");
         assert_eq!(s.top_guest_sites[2].guest_rip, 0x7fff_1000_3333);
         assert_eq!(s.top_guest_sites[2].period, 10.0);
+    }
+
+    #[test]
+    fn jit_map_guards_cross_pid_rwx_preserves_peb_rva_and_handles_pct_fallback() {
+        // 1. Cross-PID non-RWX VA overlap (pid 9 hits 0x70001010 with NO rwx map) must NOT be attributed.
+        // 2. android-direct tags only `.text` starting at ImageBase+0x1000 (0x140001000),
+        //    yet PEB `main+0x1250` must stay `openttd.exe+0x1250` (not shifted to `0x250`!).
+        // 3. Summary fell back to `%` mode (`total == 100.0`) while TW-PCS has raw periods (sum = 100,000):
+        //    share_pct and jit_attributed_pct must normalize by `pcs_total` / `observed_rwx` (not `100.0`!).
+        let raw = "\
+80.00% //anon jit
+20.00% libc.so.6 helper
+TW-MAPS
+5 70000000-70080000 rwxp
+5 140001000-140200000 r-xp [anon:tw-pe:openttd.exe]
+9 70000000-70080000 r-xp /system/lib64/libc.so
+TW-PCS
+5 0x70001010 60000
+5 0x70009000 20000
+9 0x70001010 20000
+TW-JIT-MAP
+70001000 80 guest:0x140001250 main+0x1250 hot insns=18 blocks=3
+";
+        let s = report(raw, Sample::default(), "cpu-cycles:u").unwrap();
+        assert_eq!(s.top_guest_sites.len(), 1);
+        let site = &s.top_guest_sites[0];
+        // PID 9's 20,000 periods were excluded (not RWX), leaving only PID 5's 60,000.
+        assert_eq!(site.period, 60_000.0);
+        // Preserves exact PEB RVA 0x1250 while still resolving module name `openttd.exe`!
+        assert_eq!(site.location, "openttd.exe+0x1250");
+        assert_eq!(site.module.as_deref(), Some("openttd.exe"));
+        assert_eq!(site.rva, Some(0x1250));
+        // Normalized against pcs_total=100,000 (60%) and observed_rwx=80,000 (75%)!
+        assert!((site.share_pct - 60.0).abs() < 1e-6);
+        assert!((site.jit_share_pct.unwrap() - 75.0).abs() < 1e-6);
+        assert!((s.jit_attributed_pct.unwrap() - 75.0).abs() < 1e-6);
     }
 }
