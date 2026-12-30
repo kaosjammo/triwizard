@@ -703,6 +703,7 @@ trap - EXIT"
             eprintln!("{e} {pass}: {err:#}");
             f.errors.push(format!("{pass}: {err:#}"));
         };
+        let mut baseline_insns: Option<f64> = None;
         for batch in probe.batches() {
             eprintln!("{e} · simpleperf stat · {batch}");
             let pair = (|| -> Result<_> {
@@ -713,11 +714,29 @@ trap - EXIT"
                     !pmu::stat(&a).is_empty() && !pmu::stat(&b).is_empty(),
                     "empty counters: {a} {b}"
                 );
-                Ok(pmu::CounterPair {
+                let mut pair = pmu::CounterPair {
                     short,
                     long,
                     raw: [a, b],
-                })
+                    batch: Some(batch.clone()),
+                    audit: None,
+                };
+                let audit = pair.compute_audit(baseline_insns);
+                if baseline_insns.is_none()
+                    && pair.is_baseline_pair()
+                    && !audit.any_scaled
+                    && !audit.warning_present
+                {
+                    baseline_insns = audit.delta_instructions;
+                }
+                if audit.multiplexed {
+                    eprintln!(
+                        "{e} · WARN PMU multiplexing detected in [{batch}]: min_pct={:?} insns_vs_base={:?} warn={}",
+                        audit.min_running_pct, audit.insns_vs_baseline, audit.warning_present
+                    );
+                }
+                pair.audit = Some(audit);
+                Ok(pair)
             })();
             match pair {
                 Ok(p) => f.stats.push(p),

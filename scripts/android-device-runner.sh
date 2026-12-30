@@ -273,6 +273,12 @@ echo TW-OUTPUT
 cat "$lane/out"
 echo TW-LOG
 cat "$lane/log"
+if [ "$pass" = stat ] && [ -f "$lane/data" ]; then
+    pmu_meta=$(grep -iE 'multiplex|time_enabled|time_running|running_percentage' "$lane/log" 2>/dev/null || :)
+    if [ -n "$pmu_meta" ]; then
+        printf '\nTW-PMU-META\n%s\n' "$pmu_meta" >>"$lane/data"
+    fi
+fi
 if [ "$pass" = record ]; then
     simpleperf report -i "$lane/perf.data" --sort dso,symbol --raw-period >"$lane/data" ||
         simpleperf report -i "$lane/perf.data" --sort dso,symbol >"$lane/data"

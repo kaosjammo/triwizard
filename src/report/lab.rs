@@ -858,6 +858,8 @@ mod tests {
                     "200 instructions\n100 cpu-cycles".into(),
                     "2600 instructions\n1100 cpu-cycles".into(),
                 ],
+                batch: Some("cpu-cycles,instructions".into()),
+                audit: None,
             }],
             pc: Some(
                 pmu::report(
@@ -911,6 +913,119 @@ mod tests {
             .city_sha256
             .clear();
         assert!(!valid_trial(&rows[0]));
+    }
+
+    #[test]
+    fn forensics_flags_multiplexed_pmu_and_separates_profile_returns() {
+        let mut rows = parse_trials(include_str!("../../results/fold6-live1.jsonl")).unwrap();
+        rows.retain(|t| {
+            t.row.workload == "openttd-gameplay"
+                && ["native", "hex-v2"].contains(&t.row.engine.as_str())
+        });
+        let mut native = rows
+            .iter()
+            .find(|t| t.row.engine == "native")
+            .unwrap()
+            .workload_probes
+            .clone();
+        for p in &mut native {
+            p.canonical_sha256 = p.save_sha256.clone();
+        }
+        for t in &mut rows {
+            t.baseline = Some(experiment::Baseline {
+                ticks: 5000,
+                iterations: 1,
+                min_delta_s: 1.5,
+            });
+            t.workload_probes = native.clone();
+            for s in &mut t.row.samples {
+                s.canonical_sha256 = s.save_sha256.clone();
+            }
+            if t.row.engine == "hex-v2" {
+                t.row.samples[1]
+                    .hex_counters
+                    .insert("dispatcher_returns".into(), 46_915);
+            }
+        }
+        let t = rows.iter().find(|t| t.row.engine == "hex-v2").unwrap();
+        let mut attachment: Trial =
+            serde_json::from_value(serde_json::to_value(t).unwrap()).unwrap();
+        let mut profile = t.row.samples[1].clone();
+        profile.wall_s *= 1.25;
+        profile
+            .hex_counters
+            .insert("dispatcher_returns".into(), 17_749_327);
+        for (k, n) in [
+            ("t_exec", 50),
+            ("t_dispatch", 25),
+            ("t_ec", 10),
+            ("t_compile", 15),
+        ] {
+            profile.hex_counters.insert(k.into(), n);
+        }
+        attachment.forensics = Some(pmu::Forensics {
+            stats: vec![
+                // Multiplexed 4-event group listed first to prove baseline preference overrides order.
+                pmu::CounterPair {
+                    short: t.row.samples[0].clone(),
+                    long: t.row.samples[1].clone(),
+                    raw: [
+                        "150 instructions # 4.0 G/sec (75.00%)\n75 cpu-cycles # 2.0 GHz (75.00%)\n10 branch-misses (75.00%)\n5 L1-icache-load-misses (75.00%)".into(),
+                        "1950 instructions # 4.0 G/sec (75.00%)\n825 cpu-cycles # 2.0 GHz (75.00%)\n46 branch-misses (75.00%)\n23 L1-icache-load-misses (75.00%)".into(),
+                    ],
+                    batch: Some("cpu-cycles,instructions,branch-misses,L1-icache-load-misses".into()),
+                    audit: None,
+                },
+                // Clean 2-counter unmultiplexed baseline group.
+                pmu::CounterPair {
+                    short: t.row.samples[0].clone(),
+                    long: t.row.samples[1].clone(),
+                    raw: [
+                        "200 instructions # 4.0 G/sec (100.00%)\n100 cpu-cycles # 2.0 GHz (100.00%)".into(),
+                        "2600 instructions # 4.0 G/sec (100.00%)\n1100 cpu-cycles # 2.0 GHz (100.00%)".into(),
+                    ],
+                    batch: Some("cpu-cycles,instructions".into()),
+                    audit: None,
+                },
+            ],
+            pc: Some(
+                pmu::report(
+                    "60 //anon jit_loop\n40 hex.dll dispatch",
+                    t.row.samples[1].clone(),
+                    "cpu-cycles",
+                )
+                .unwrap(),
+            ),
+            profile: Some(profile),
+            ..Default::default()
+        });
+        attachment.row.samples.clear();
+        attachment.row.workload = "openttd-forensics".into();
+        attachment.diagnostic = true;
+        rows.push(attachment);
+
+        let html = render(&rows).unwrap();
+        for expected in [
+            "PMU multiplexing detected",
+            "SCALED (75.0%)",
+            "Per-group PMU multiplexing &amp; coverage audit",
+            "<td>2400</td>", // Headline prefers unmultiplexed 2-counter baseline (2400), not multiplexed 1800!
+            "Profiler attribution warning",
+            "17749327",
+            "46915",
+            "378.3×",
+            "Top sampled hot sites (simpleperf record)",
+            "jit_loop",
+        ] {
+            assert!(html.contains(expected), "missing expected fragment: {expected}");
+        }
+        for tag in ["table", "tbody", "tr", "details"] {
+            assert_eq!(
+                html.matches(&format!("<{tag}")).count(),
+                html.matches(&format!("</{tag}>")).count(),
+                "unbalanced <{tag}>"
+            );
+        }
     }
     #[test]
     fn four_engine_replay_and_native_load_evidence() {

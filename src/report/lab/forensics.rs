@@ -181,17 +181,100 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
             write!(out, "<pre>{} · {}</pre>", name(&t.row.engine), esc(err)).unwrap();
         }
     }
-    out.push_str("</details><p>Long minus short. Each miss or stall ratio uses its own counter pair. Repeated counters use the first available pair. User and kernel times come from the supervisor. If PMU access fails, CPU times fall back to the median timed pair. A dash means unavailable or unresolved.</p>");
+    out.push_str("</details><p>Long minus short. Headline instructions, cycles and IPC prefer the dedicated unmultiplexed 2-counter baseline (or the lowest-cardinality unmultiplexed group on legacy archives). Each miss or stall ratio stays paired with its own group's numerator and denominator. Groups below 99% running coverage or drifting more than 5% from baseline are flagged as multiplexed/scaled. User and kernel times come from the supervisor.</p>");
     let mut counters = BTreeMap::new();
+    let mut coverage_badges: BTreeMap<&str, String> = BTreeMap::new();
+    let mut group_rows: Vec<(&str, usize, pmu::GroupAudit)> = vec![];
+    let mut any_multiplexed = false;
     for (t, f) in &extra {
+        let verified_pairs: Vec<&pmu::CounterPair> = f
+            .stats
+            .iter()
+            .filter(|pair| {
+                verified_save(t, &pair.short, 20) && verified_save(t, &pair.long, b.ticks)
+            })
+            .collect();
+        // Pick the best unmultiplexed baseline group: prefer an explicit 2-counter baseline,
+        // else fall back to the fewest-hardware-event non-scaled group (highest insns on ties).
+        let baseline_idx = verified_pairs
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                let a = p.compute_audit(None);
+                !a.any_scaled && !a.warning_present && a.delta_instructions.is_some()
+            })
+            .min_by(|(_, a), (_, b)| {
+                let ab = !a.is_baseline_pair();
+                let bb = !b.is_baseline_pair();
+                ab.cmp(&bb)
+                    .then_with(|| a.hw_event_count().cmp(&b.hw_event_count()))
+                    .then_with(|| {
+                        let ia = a.delta().get("instructions").copied().unwrap_or(0.0);
+                        let ib = b.delta().get("instructions").copied().unwrap_or(0.0);
+                        ib.total_cmp(&ia)
+                    })
+            })
+            .map(|(idx, _)| idx);
+        let baseline_insns = baseline_idx
+            .and_then(|idx| verified_pairs[idx].delta().get("instructions").copied());
         let mut metrics = BTreeMap::new();
-        for pair in &f.stats {
-            if verified_save(t, &pair.short, 20) && verified_save(t, &pair.long, b.ticks) {
-                for (k, v) in pair.delta() {
-                    metrics.entry(k).or_insert(v);
+        if let Some(bidx) = baseline_idx {
+            for (k, v) in verified_pairs[bidx].delta() {
+                if matches!(
+                    k.as_str(),
+                    "instructions" | "cpu-cycles" | "IPC" | "User ms" | "Kernel ms"
+                ) {
+                    metrics.insert(k, v);
                 }
             }
         }
+        let mut eng_multiplexed = false;
+        let mut eng_min_pct: Option<f64> = None;
+        let mut eng_worst_drift: Option<f64> = None;
+        let mut has_dedicated_base = false;
+        for (idx, pair) in verified_pairs.iter().enumerate() {
+            let audit = pair.compute_audit(baseline_insns);
+            has_dedicated_base |= pair.is_baseline_pair() && !audit.multiplexed;
+            if audit.multiplexed {
+                eng_multiplexed = true;
+                any_multiplexed = true;
+            }
+            if let Some(p) = audit.min_running_pct {
+                eng_min_pct = Some(eng_min_pct.map_or(p, |m| m.min(p)));
+            }
+            if let Some(r) = audit.insns_vs_baseline
+                && (r - 1.0).abs() > pmu::BASELINE_DRIFT_MAX_FRAC
+            {
+                eng_worst_drift = Some(match eng_worst_drift {
+                    Some(prev) if (prev - 1.0).abs() >= (r - 1.0).abs() => prev,
+                    _ => r,
+                });
+            }
+            for (k, v) in pair.delta() {
+                metrics.entry(k).or_insert(v);
+            }
+            group_rows.push((t.row.engine.as_str(), idx, audit));
+        }
+        let badge = if verified_pairs.is_empty() {
+            "—".to_owned()
+        } else if eng_multiplexed {
+            if let Some(p) = eng_min_pct
+                && p < pmu::MULTIPLEX_COVERAGE_MIN_PCT
+            {
+                format!("<strong>SCALED ({p:.1}%)</strong>")
+            } else if let Some(r) = eng_worst_drift {
+                format!("<strong>MULTIPLEXED ({r:.2}×)</strong>")
+            } else {
+                "<strong>MULTIPLEXED</strong>".to_owned()
+            }
+        } else if let Some(p) = eng_min_pct {
+            format!("{p:.1}%")
+        } else if has_dedicated_base {
+            "exact (2-ctr)".to_owned()
+        } else {
+            "unmultiplexed".to_owned()
+        };
+        coverage_badges.insert(t.row.engine.as_str(), badge);
         if metrics.is_empty()
             && let Some(ts) = engines.get(t.row.engine.as_str())
             && metric(ts).is_some()
@@ -209,6 +292,9 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
         }
         counters.insert(t.row.engine.as_str(), metrics);
     }
+    if any_multiplexed {
+        out.push_str("<strong>PMU multiplexing detected: one or more counter groups had &lt;99% running coverage or &gt;5% instruction-count drift versus the unmultiplexed baseline. Scaled counts are flagged below; do not treat multiplexed group totals as exact unmultiplexed counts.</strong>");
+    }
     table(
         out,
         &[
@@ -217,6 +303,7 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
             "× FEX",
             "CPU cycles",
             "IPC",
+            "PMU coverage",
             "L1i MPKI",
             "L1d MPKI",
             "Branch MPKI",
@@ -240,18 +327,22 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
             .map(|v| v / 100.)
         };
         let count = |key: &str| m.get(key).map_or_else(|| "—".into(), |v| format!("{v:.0}"));
+        let cov = coverage_badges
+            .get(e)
+            .map(String::as_str)
+            .unwrap_or("—");
         write!(
             out,
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{cov}</td>",
             name(e),
             count("instructions"),
             display(relative("native")),
             display(relative("fex")),
-            count("cpu-cycles")
+            count("cpu-cycles"),
+            display(m.get("IPC").copied()),
         )
         .unwrap();
         for k in [
-            "IPC",
             "L1i MPKI",
             "L1d MPKI",
             "Branch MPKI",
@@ -268,7 +359,60 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
         out.push_str("</tr>");
     }
     out.push_str(END);
+    if !group_rows.is_empty() {
+        out.push_str("<details><summary>Per-group PMU multiplexing &amp; coverage audit</summary>");
+        table(
+            out,
+            &[
+                "Group",
+                "Events",
+                "Δ Instructions",
+                "Δ Cycles",
+                "× Baseline",
+                "Implied runtime (s)",
+                "Running %",
+                "time_running / time_enabled (ns)",
+                "Status",
+            ],
+        );
+        for (e, idx, audit) in &group_rows {
+            let status = if audit.multiplexed {
+                if audit.any_scaled {
+                    "<strong>SCALED (&lt;99%)</strong>"
+                } else {
+                    "<strong>MULTIPLEXED</strong>"
+                }
+            } else {
+                "EXACT"
+            };
+            let running = audit
+                .min_running_pct
+                .map_or_else(|| "—".into(), |p| format!("{p:.2}%"));
+            let times = match (audit.time_running_ns, audit.time_enabled_ns) {
+                (Some(r), Some(en)) => format!("{r} / {en}"),
+                _ => "—".into(),
+            };
+            write!(
+                out,
+                "<tr><td>{}</td><td>#{idx}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{running}</td><td>{times}</td><td>{status}</td></tr>",
+                name(e),
+                esc(&audit.events.join(", ")),
+                audit
+                    .delta_instructions
+                    .map_or_else(|| "—".into(), |v| format!("{v:.0}")),
+                audit
+                    .delta_cycles
+                    .map_or_else(|| "—".into(), |v| format!("{v:.0}")),
+                display(audit.insns_vs_baseline),
+                display(audit.long_implied_runtime_s),
+            )
+            .unwrap();
+        }
+        out.push_str(END);
+        out.push_str("</details>");
+    }
     out.push_str("<h3>PC samples and profiler audit</h3><p>Whole-launch period shares at 1,000 Hz. Task-clock is a time fallback. Anonymous code is a JIT proxy. Unresolved PCs count towards Other. HEX timers cover instrumented regions only. Dispatch and compilation can both occupy hex.dll, so individual timer categories cannot be inferred from a DSO alone.</p>");
+    let mut profile_attribution_notes: Vec<String> = vec![];
     table(
         out,
         &[
@@ -286,13 +430,21 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
             "t_compile",
             "Exec − JIT (pp)",
             "Profile overhead",
+            "Timed returns",
+            "Profile returns",
         ],
     );
+    let mut hot_site_rows: Vec<(&str, &pmu::HotSite)> = vec![];
     for (t, f) in &extra {
         let e = t.row.engine.as_str();
         let pc =
             f.pc.as_ref()
                 .filter(|s| verified_save(t, &s.sample, b.ticks));
+        if let Some(p) = pc {
+            for site in &p.top_sites {
+                hot_site_rows.push((e, site));
+            }
+        }
         let profile = f
             .profile
             .as_ref()
@@ -334,16 +486,83 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
             let baseline = stats::median(ts.iter().map(|t| t.row.samples[1].wall_s).collect())?;
             Some(100. * (s.wall_s / baseline - 1.))
         });
+        let timed_returns = engines.get(e).and_then(|ts| {
+            stats::median(
+                ts.iter()
+                    .filter(|t| valid_trial(t))
+                    .filter_map(|t| {
+                        t.row
+                            .samples
+                            .get(1)?
+                            .hex_counters
+                            .get("dispatcher_returns")
+                            .map(|&n| n as f64)
+                    })
+                    .collect(),
+            )
+        });
+        let profile_returns = profile
+            .and_then(|s| s.hex_counters.get("dispatcher_returns"))
+            .map(|&n| n as f64);
+        if profile.is_some() {
+            let note = match (timed_returns, profile_returns) {
+                (Some(tr), Some(pr)) if tr > 0.0 => format!(
+                    "{}: HEX_PROFILE=1 recorded {pr:.0} dispatcher returns vs {tr:.0} timed ({:.1}×). Do not attribute timed-path hotness or dispatch overhead from HEX_PROFILE=1.",
+                    name(e),
+                    pr / tr
+                ),
+                (_, Some(pr)) => format!(
+                    "{}: HEX_PROFILE=1 recorded {pr:.0} dispatcher returns on an instrumented path. Do not attribute timed-path hotness from HEX_PROFILE=1.",
+                    name(e)
+                ),
+                _ => format!(
+                    "{}: HEX_PROFILE=1 instruments the dispatch path and alters chaining behaviour. Do not attribute timed-path hotness from HEX_PROFILE=1.",
+                    name(e)
+                ),
+            };
+            profile_attribution_notes.push(note);
+        }
         write!(
             out,
-            "<td>{}</td><td>{}</td></tr>",
+            "<td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             display(gap),
-            pct(overhead)
+            pct(overhead),
+            timed_returns.map_or_else(|| "—".into(), |v| format!("{v:.0}")),
+            profile_returns.map_or_else(|| "—".into(), |v| format!("{v:.0}")),
         )
         .unwrap();
     }
     out.push_str(END);
-    out.push_str("<p>Profile overhead compares one HEX_PROFILE=1 wall time with the median uninstrumented long leg. The difference includes run-to-run noise.</p>");
+    if !profile_attribution_notes.is_empty() {
+        out.push_str("<strong>Profiler attribution warning: ");
+        for (i, note) in profile_attribution_notes.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            out.push_str(note);
+        }
+        out.push_str("</strong>");
+    }
+    out.push_str("<p>Profile overhead compares one HEX_PROFILE=1 wall time with the median uninstrumented long leg. Timed returns and HEX_PROFILE=1 returns are kept strictly separate because instrumentation alters chaining and dispatch frequency.</p>");
+    if !hot_site_rows.is_empty() {
+        out.push_str("<details><summary>Top sampled hot sites (simpleperf record)</summary>");
+        table(out, &["Bucket", "DSO", "Symbol", "Share %", "Raw period"]);
+        for (e, site) in &hot_site_rows {
+            write!(
+                out,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{:.2}%</td><td>{:.0}</td></tr>",
+                name(e),
+                esc(&site.bucket),
+                esc(&site.dso),
+                esc(&site.symbol),
+                site.share_pct,
+                site.period,
+            )
+            .unwrap();
+        }
+        out.push_str(END);
+        out.push_str("</details>");
+    }
     let mut snapshots = vec![];
     for (t, f) in extra {
         for (s, m) in &f.memory {
