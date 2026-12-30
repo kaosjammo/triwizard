@@ -1001,7 +1001,7 @@ mod tests {
             ],
             pc: Some(
                 pmu::report(
-                    "60 //anon jit_loop\n40 hex.dll dispatch",
+                    "100 [unknown] jit_loop\nTW-MAPS\n5 70000000-70080000 rwxp\n5 140000000-140200000 r-xp [anon:tw-pe:game<x>&.exe]\nTW-PCS\n5 0x70001010 60\n5 0x7003f008 40\nTW-JIT-MAP\n70001000 80 guest:0x140001250 main+0x1250 hot insns=18 blocks=3\n7003f000 40 guest:0x140001250 main+0x1250 cold insns=18 blocks=3\n",
                     t.row.samples[1].clone(),
                     "cpu-cycles",
                 )
@@ -1026,10 +1026,14 @@ mod tests {
             "46915",
             "378.3×",
             "Top sampled hot sites (simpleperf record)",
-            "jit_loop",
+            "Top sampled guest RVAs (zero-overhead HEX_JIT_MAP attribution)",
+            "game&lt;x&gt;&amp;.exe+0x1250",
+            "0x140001250",
+            "100.0% of JIT",
         ] {
             assert!(html.contains(expected), "missing expected fragment: {expected}");
         }
+        assert!(!html.contains("game<x>&.exe"), "unescaped guest module name leaked into HTML");
         for tag in ["table", "tbody", "tr", "details"] {
             assert_eq!(
                 html.matches(&format!("<{tag}")).count(),

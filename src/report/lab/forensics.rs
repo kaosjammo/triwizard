@@ -437,6 +437,8 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
         ],
     );
     let mut hot_site_rows: Vec<(&str, &pmu::HotSite)> = vec![];
+    let mut guest_site_rows: Vec<(&str, &pmu::GuestSite)> = vec![];
+    let mut guest_attr_summary: Vec<String> = vec![];
     for (t, f) in &extra {
         let e = t.row.engine.as_str();
         let pc =
@@ -445,6 +447,14 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
         if let Some(p) = pc {
             for site in &p.top_sites {
                 hot_site_rows.push((e, site));
+            }
+            for gsite in &p.top_guest_sites {
+                guest_site_rows.push((e, gsite));
+            }
+            if let Some(apct) = p.jit_attributed_pct
+                && !p.top_guest_sites.is_empty()
+            {
+                guest_attr_summary.push(format!("{} ({apct:.1}% of JIT)", name(e)));
             }
         }
         let profile = f
@@ -558,6 +568,48 @@ pub(super) fn render(out: &mut String, rows: &[&Trial]) {
                 esc(&site.dso),
                 esc(&site.symbol),
                 site.share_pct,
+                site.period,
+            )
+            .unwrap();
+        }
+        out.push_str(END);
+        out.push_str("</details>");
+    }
+    if !guest_site_rows.is_empty() {
+        out.push_str("<details><summary>Top sampled guest RVAs (zero-overhead HEX_JIT_MAP attribution)</summary>");
+        if !guest_attr_summary.is_empty() {
+            write!(
+                out,
+                "<p>Timed-path simpleperf PC attribution via HEX_JIT_MAP (uninstrumented hot path; separate from HEX_PROFILE=1): {}.</p>",
+                guest_attr_summary.join(", ")
+            )
+            .unwrap();
+        }
+        table(
+            out,
+            &[
+                "Guest location",
+                "Guest RIP",
+                "Region",
+                "Total %",
+                "JIT %",
+                "Raw period",
+            ],
+        );
+        for (e, site) in &guest_site_rows {
+            let region = site
+                .region
+                .as_deref()
+                .map(esc)
+                .unwrap_or_else(|| "—".into());
+            write!(
+                out,
+                "<tr><td>{}</td><td>{}</td><td>0x{:x}</td><td>{region}</td><td>{:.2}%</td><td>{}</td><td>{:.0}</td></tr>",
+                name(e),
+                esc(&site.location),
+                site.guest_rip,
+                site.share_pct,
+                pct(site.jit_share_pct),
                 site.period,
             )
             .unwrap();

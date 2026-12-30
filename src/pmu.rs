@@ -77,6 +77,22 @@ pub struct HotSite {
     pub share_pct: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuestSite {
+    pub location: String,
+    pub guest_rip: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rva: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    pub period: f64,
+    pub share_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jit_share_pct: Option<f64>,
+}
+
 pub const MULTIPLEX_COVERAGE_MIN_PCT: f64 = 99.0;
 pub const BASELINE_DRIFT_MAX_FRAC: f64 = 0.05;
 
@@ -640,6 +656,10 @@ pub struct Sampling {
     pub unresolved: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub top_sites: Vec<HotSite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_guest_sites: Vec<GuestSite>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jit_attributed_pct: Option<f64>,
 }
 impl Sampling {
     pub fn share(&self, key: &str) -> Option<f64> {
@@ -750,11 +770,228 @@ fn resolve_unknown(
     Some((resolved, matched))
 }
 
+#[derive(Debug, Clone)]
+struct JitMapEntry {
+    host_start: u64,
+    host_end: u64,
+    guest_rip: u64,
+    hint_module: Option<String>,
+    hint_rva: Option<u64>,
+    region: Option<String>,
+    seq: usize,
+}
+
+fn parse_jit_map(text: &str) -> Vec<JitMapEntry> {
+    let mut entries = vec![];
+    for (seq, line) in text.lines().enumerate() {
+        let mut words = line.split_whitespace();
+        let (Some(addr_s), Some(len_s)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let Ok(host_start) = u64::from_str_radix(addr_s.trim_start_matches("0x"), 16) else {
+            continue;
+        };
+        let Ok(host_len) = u64::from_str_radix(len_s.trim_start_matches("0x"), 16) else {
+            continue;
+        };
+        if host_start == 0 || host_len == 0 {
+            continue;
+        }
+        let mut guest_rip = None;
+        let mut hint_module = None;
+        let mut hint_rva = None;
+        let mut region = None;
+        for tok in words {
+            if let Some(hex_rip) = tok.strip_prefix("guest:") {
+                guest_rip = u64::from_str_radix(hex_rip.trim_start_matches("0x"), 16).ok();
+            } else if guest_rip.is_none() && tok.starts_with("0x") {
+                guest_rip = u64::from_str_radix(tok.trim_start_matches("0x"), 16).ok();
+            } else if let Some((m, rva_s)) = tok.split_once("+0x") {
+                if !m.is_empty()
+                    && let Ok(rva) = u64::from_str_radix(rva_s, 16)
+                {
+                    hint_module = Some(m.to_owned());
+                    hint_rva = Some(rva);
+                }
+            } else if tok == "hot" || tok == "cold" {
+                region = Some(tok.to_owned());
+            }
+        }
+        if let Some(rip) = guest_rip {
+            entries.push(JitMapEntry {
+                host_start,
+                host_end: host_start.saturating_add(host_len),
+                guest_rip: rip,
+                hint_module,
+                hint_rva,
+                region,
+                seq,
+            });
+        }
+    }
+    // Sort by host_start ascending; keep seq descending on identical starts so latest publish wins.
+    entries.sort_by(|a, b| a.host_start.cmp(&b.host_start).then_with(|| b.seq.cmp(&a.seq)));
+    entries
+}
+
+fn lookup_jit_entry(entries: &[JitMapEntry], ip: u64) -> Option<&JitMapEntry> {
+    if entries.is_empty() {
+        return None;
+    }
+    let idx = entries.partition_point(|e| e.host_start <= ip);
+    // Walk backwards from `idx` over potentially overlapping intervals; pick latest `seq`.
+    let mut best: Option<&JitMapEntry> = None;
+    for e in entries[..idx].iter().rev() {
+        if ip < e.host_end {
+            if best.is_none_or(|b| e.seq > b.seq) {
+                best = Some(e);
+            }
+        } else if ip.saturating_sub(e.host_start) > 256 * 1024 {
+            break;
+        }
+    }
+    best
+}
+
+fn parse_pe_module_name(raw_name: &str) -> Option<String> {
+    let trimmed = raw_name.trim().trim_matches(|c| c == '[' || c == ']');
+    let name = if let Some((_, pe)) = trimmed.split_once("tw-pe:") {
+        pe
+    } else {
+        trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
+    };
+    let low = name.to_ascii_lowercase();
+    if (low.ends_with(".exe") || low.ends_with(".dll")) && !name.is_empty() {
+        Some(name.to_owned())
+    } else {
+        None
+    }
+}
+
+fn resolve_guest_sites(
+    maps: &str,
+    pcs: &str,
+    jit_map_text: &str,
+    total: f64,
+    jit_total: f64,
+) -> (Vec<GuestSite>, Option<f64>) {
+    let jit_entries = parse_jit_map(jit_map_text);
+    if jit_entries.is_empty() || total <= 0.0 {
+        return (vec![], None);
+    }
+    let hex = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok();
+    // Map each PID's PE modules to their [min_lo, max_hi) image spans for guest RIP -> module+RVA.
+    let mut mod_spans: BTreeMap<(&str, String), (u64, u64)> = BTreeMap::new();
+    let mut rwx_by_pid: BTreeMap<&str, Vec<core::ops::Range<u64>>> = BTreeMap::new();
+    for line in maps.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(pid), Some(range), Some(perms)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let Some((lo_s, hi_s)) = range.split_once('-') else {
+            continue;
+        };
+        let (Some(lo), Some(hi)) = (hex(lo_s), hex(hi_s)) else {
+            continue;
+        };
+        let name = fields.next().unwrap_or_default();
+        if perms.starts_with("rwx") && (name.is_empty() || name.starts_with("[anon:")) {
+            rwx_by_pid.entry(pid).or_default().push(lo..hi);
+        }
+        if let Some(mod_name) = parse_pe_module_name(name) {
+            mod_spans
+                .entry((pid, mod_name))
+                .and_modify(|(mlo, mhi)| {
+                    *mlo = (*mlo).min(lo);
+                    *mhi = (*mhi).max(hi);
+                })
+                .or_insert((lo, hi));
+        }
+    }
+    let mut by_pid_mods: BTreeMap<&str, Vec<(String, u64, u64)>> = BTreeMap::new();
+    for ((pid, name), (lo, hi)) in mod_spans {
+        by_pid_mods.entry(pid).or_default().push((name, lo, hi));
+    }
+
+    let mut agg: BTreeMap<(String, u64, Option<String>, Option<u64>, Option<String>), f64> =
+        BTreeMap::new();
+    let mut attributed = 0.0f64;
+    let mut observed_rwx = 0.0f64;
+    for line in pcs.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(pid), Some(ip_s), Some(per_s)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (Some(ip), Ok(period_u64)) = (hex(ip_s), per_s.parse::<u64>()) else {
+            continue;
+        };
+        let period = period_u64 as f64;
+        if let Some(rwx) = rwx_by_pid.get(pid)
+            && rwx.iter().any(|r| r.contains(&ip))
+        {
+            observed_rwx += period;
+        }
+        if let Some(entry) = lookup_jit_entry(&jit_entries, ip) {
+            attributed += period;
+            let (module, rva, location) = if let Some((m, lo, _)) = by_pid_mods
+                .get(pid)
+                .and_then(|ms| ms.iter().find(|(_, lo, hi)| entry.guest_rip >= *lo && entry.guest_rip < *hi))
+            {
+                let off = entry.guest_rip - *lo;
+                (Some(m.clone()), Some(off), format!("{m}+0x{off:x}"))
+            } else if let (Some(m), Some(off)) = (&entry.hint_module, entry.hint_rva) {
+                (Some(m.clone()), Some(off), format!("{m}+0x{off:x}"))
+            } else {
+                (None, None, format!("guest:0x{:x}", entry.guest_rip))
+            };
+            *agg.entry((location, entry.guest_rip, module, rva, entry.region.clone()))
+                .or_default() += period;
+        }
+    }
+    if attributed <= 0.0 {
+        return (vec![], None);
+    }
+    let jit_denom = if jit_total > 0.0 {
+        jit_total
+    } else if observed_rwx > 0.0 {
+        observed_rwx
+    } else {
+        attributed
+    };
+    let mut sites: Vec<GuestSite> = agg
+        .into_iter()
+        .filter(|(_, p)| *p > 0.0)
+        .map(|((location, guest_rip, module, rva, region), period)| GuestSite {
+            location,
+            guest_rip,
+            module,
+            rva,
+            region,
+            period,
+            share_pct: 100.0 * period / total,
+            jit_share_pct: (jit_denom > 0.0).then_some(100.0 * period / jit_denom),
+        })
+        .collect();
+    sites.sort_by(|a, b| {
+        b.period
+            .total_cmp(&a.period)
+            .then_with(|| a.location.cmp(&b.location))
+    });
+    sites.truncate(25);
+    let attributed_pct = (jit_denom > 0.0).then_some((100.0 * attributed / jit_denom).min(100.0));
+    (sites, attributed_pct)
+}
+
 // --raw-period avoids rounding away thousands of small, anonymous symbols.
 pub fn report(text: &str, sample: Sample, event: &str) -> Result<Sampling> {
     let mut periods = Values::new();
     let mut total = 0.;
-    let (summary, raw) = text.split_once("TW-MAPS\n").unwrap_or((text, ""));
+    let (summary, raw_all) = text.split_once("TW-MAPS\n").unwrap_or((text, ""));
+    let (raw_maps_pcs, jit_map_text) = raw_all
+        .split_once("TW-JIT-MAP\n")
+        .unwrap_or((raw_all, ""));
     let mut unknown = 0.;
     let mut anonymous_named = false;
     let mut site_periods: BTreeMap<(String, String, String), f64> = BTreeMap::new();
@@ -792,7 +1029,8 @@ pub fn report(text: &str, sample: Sample, event: &str) -> Result<Sampling> {
     );
     if unknown > 0.
         && !anonymous_named
-        && let Some((resolved, matched)) = resolve_unknown(raw, &mut periods, total, unknown)
+        && let Some((resolved, matched)) =
+            resolve_unknown(raw_maps_pcs, &mut periods, total, unknown)
     {
         let keep_ratio = ((unknown - resolved) / unknown).clamp(0.0, 1.0);
         for ((dso, _, b), period) in site_periods.iter_mut() {
@@ -814,6 +1052,14 @@ pub fn report(text: &str, sample: Sample, event: &str) -> Result<Sampling> {
         }
         unknown -= resolved;
     }
+    let (top_guest_sites, jit_attributed_pct) = if !jit_map_text.is_empty()
+        && let Some((maps, pcs)) = raw_maps_pcs.split_once("TW-PCS\n")
+    {
+        let jit_total = periods.get("jit_anon").copied().unwrap_or(0.0);
+        resolve_guest_sites(maps, pcs, jit_map_text, total, jit_total)
+    } else {
+        (vec![], None)
+    };
     let mut top_sites: Vec<HotSite> = site_periods
         .into_iter()
         .filter(|(_, p)| *p > 0.0)
@@ -839,6 +1085,8 @@ pub fn report(text: &str, sample: Sample, event: &str) -> Result<Sampling> {
         periods,
         total,
         top_sites,
+        top_guest_sites,
+        jit_attributed_pct,
     })
 }
 
@@ -1073,5 +1321,48 @@ instructions:u time_enabled=1,000,000,000, time_running=750,000,000;
         assert_eq!(sr.top_sites[1].period, 30.0);
         assert_eq!(sr.top_sites[2].bucket, "other");
         assert_eq!(sr.top_sites[2].period, 25.0);
+    }
+
+    #[test]
+    fn jit_map_attributes_rwx_pcs_to_guest_rvas_and_hot_cold_regions() {
+        let raw = "\
+100 [unknown] x
+TW-MAPS
+5 70000000-70080000 rwxp
+5 140000000-140200000 r-xp [anon:tw-pe:openttd.exe]
+5 140200000-140400000 r--p [anon:tw-pe:openttd.exe]
+TW-PCS
+5 0x70001010 40
+5 0x70001040 15
+5 0x7003f008 20
+5 0x70005010 10
+5 0x140001000 15
+TW-JIT-MAP
+70001000 80 guest:0x140001250 main+0x1250 hot insns=18 blocks=3
+7003f000 40 guest:0x140001250 main+0x1250 cold insns=18 blocks=3
+70005000 40 guest:0x7fff10002222 hot insns=4 blocks=1
+70005000 40 guest:0x7fff10003333 hot insns=6 blocks=2
+";
+        let s = report(raw, Sample::default(), "cpu-cycles:u").unwrap();
+        assert_eq!(s.periods["jit_anon"], 85.0);
+        assert_eq!(s.periods["other"], 15.0);
+        assert_eq!(s.unresolved, 0.0);
+        assert!((s.jit_attributed_pct.unwrap() - 100.0).abs() < 1e-6);
+        assert_eq!(s.top_guest_sites.len(), 3);
+        // 40 + 15 = 55 in openttd.exe+0x1250 (hot), resolved from TW-MAPS PE span!
+        assert_eq!(s.top_guest_sites[0].location, "openttd.exe+0x1250");
+        assert_eq!(s.top_guest_sites[0].module.as_deref(), Some("openttd.exe"));
+        assert_eq!(s.top_guest_sites[0].rva, Some(0x1250));
+        assert_eq!(s.top_guest_sites[0].region.as_deref(), Some("hot"));
+        assert_eq!(s.top_guest_sites[0].period, 55.0);
+        assert!((s.top_guest_sites[0].share_pct - 55.0).abs() < 1e-6);
+        // 20 in openttd.exe+0x1250 (cold)
+        assert_eq!(s.top_guest_sites[1].location, "openttd.exe+0x1250");
+        assert_eq!(s.top_guest_sites[1].region.as_deref(), Some("cold"));
+        assert_eq!(s.top_guest_sites[1].period, 20.0);
+        // 10 in external guest RIP — latest publish (0x7fff10003333) wins over stale 0x7fff10002222!
+        assert_eq!(s.top_guest_sites[2].location, "guest:0x7fff10003333");
+        assert_eq!(s.top_guest_sites[2].guest_rip, 0x7fff_1000_3333);
+        assert_eq!(s.top_guest_sites[2].period, 10.0);
     }
 }

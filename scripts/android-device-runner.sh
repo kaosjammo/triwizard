@@ -150,7 +150,7 @@ events=${9:-}
 unset HODLL64 TW_SNAPSHOT TW_RECORD
 suffix=
 game=ttd/openttd.exe
-unset HEX_ENGINE HEX_PROFILE HEX_V2_HOT HEX_V2_DIAG_UNSAFE_NO_BARRIERS
+unset HEX_ENGINE HEX_PROFILE HEX_V2_HOT HEX_V2_DIAG_UNSAFE_NO_BARRIERS HEX_JIT_MAP
 unset FEX_TSOENABLED FEX_VECTORTSOENABLED FEX_MEMCPYSETTSOENABLED
 case "$cache" in cold|warm) ;; *) exit 64 ;; esac
 case "$engine" in
@@ -225,7 +225,7 @@ case "$mode" in
             -w /work/prefix/drive_c /usr/bin/wine "$@" ;;
     *) exit 64 ;;
 esac
-rm -f "$lane/receipt" "$lane/data" "$lane/tmp/tw-freeze" "$lane/perf.data"
+rm -f "$lane/receipt" "$lane/data" "$lane/tmp/tw-freeze" "$lane/perf.data" "$lane/jit.map"
 set -- "$bin/supervise" "$lane/receipt" "$limit" "$@"
 case "$pass" in
     normal) ;;
@@ -240,6 +240,14 @@ case "$pass" in
         else
             export TW_RECORD=1
             : >"$lane/pc-maps"
+            case "$engine" in
+                hex|hex-*)
+                    if [ "$mode" = android-proot ]; then
+                        export HEX_JIT_MAP=/work/jit.map
+                    else
+                        export HEX_JIT_MAP="$lane/jit.map"
+                    fi ;;
+            esac
             set -- simpleperf record -e "$events" -f 1000 -o "$lane/perf.data" "$@"
         fi ;;
     *) exit 64 ;;
@@ -254,7 +262,7 @@ pid=$!
         memory "$pid"
         if [ "$pass" = record ]; then
             for child in $(descendants "$pid"); do
-                awk -v p="$child" '$2 ~ /^rwx/ || /tw-pe:/ { print p,$1,$2,$6 }' \
+                awk -v p="$child" '$2 ~ /^rwx/ || /tw-pe:/ || /\.(exe|dll)$/ { print p,$1,$2,$6 }' \
                     "/proc/$child/maps" 2>/dev/null >>"$lane/pc-maps" || :
             done
         fi
@@ -283,8 +291,8 @@ if [ "$pass" = record ]; then
     simpleperf report -i "$lane/perf.data" --sort dso,symbol --raw-period >"$lane/data" ||
         simpleperf report -i "$lane/perf.data" --sort dso,symbol >"$lane/data"
     # Android can label all anonymous mappings [unknown]. Supplement the
-    # DSO report with raw PCs and witnessed mappings from this recording.
-    if grep -Fq '[unknown]' "$lane/data"; then
+    # DSO report with raw PCs, witnessed mappings, and optional HEX_JIT_MAP.
+    if grep -Fq '[unknown]' "$lane/data" || [ -s "$lane/jit.map" ]; then
         echo TW-MAPS >>"$lane/data"
         sort -u "$lane/pc-maps" >>"$lane/data"
         echo TW-PCS >>"$lane/data"
@@ -293,8 +301,12 @@ if [ "$pass" = record ]; then
             $1=="pid" && ip {pid=$2; sub(/,$/,"",pid)}
             $1=="period" && ip && pid {print pid,ip,$2; ip=""}
         ' >>"$lane/data"
+        if [ -s "$lane/jit.map" ]; then
+            echo TW-JIT-MAP >>"$lane/data"
+            cat "$lane/jit.map" >>"$lane/data"
+        fi
     fi
-    rm -f "$lane/perf.data" "$lane/pc-maps"
+    rm -f "$lane/perf.data" "$lane/pc-maps" "$lane/jit.map"
 fi
 case "$pass" in
     stat|record|smaps)
