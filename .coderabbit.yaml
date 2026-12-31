@@ -1,0 +1,97 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+early_access: false
+tone_instructions: >-
+  Be strict about measurement validity, PMU attribution accuracy, smaps
+  reconciliation, shell safety, HTML escaping, backwards compatibility with
+  archived JSONL logs, and privacy redaction. Name the exact failing input or
+  race and the smallest sound fix. Be concise. No style nits or comment
+  requests.
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true
+  poem: false
+  sequence_diagrams: false
+  path_filters:
+    - "!**/*.lock"
+    - "!results/**/*.jsonl"
+    - "!reports/**/*.html"
+    - "!target/**"
+    - "!.cache/**"
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 0
+    drafts: false
+  pre_merge_checks:
+    docstrings:
+      mode: "off"
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    custom_checks:
+      - name: "Privacy and path/serial redaction"
+        mode: error
+        uses_linked_issues: false
+        instructions: >-
+          Fail if the PR can emit or commits any raw Android device serial
+          numbers, local host paths (/home/<user>, /Users/<user>), real
+          usernames (including Wine drive_c/users/<name>), personal emails,
+          IP addresses, tokens, or secrets in code, scripts, tests, JSONL,
+          or HTML reports.
+      - name: "Benchmark integrity"
+        mode: error
+        uses_linked_issues: false
+        instructions: >-
+          Fail if instrumented runs (HEX_PROFILE=1, HEX_JIT_MAP, simpleperf)
+          can contaminate timed throughput/wall-clock medians, if trials with
+          mismatched hex_env or device/engine metadata can be silently pooled,
+          or if multiplexed PMU counters can be reported without time_enabled
+          and time_running provenance.
+  finishing_touches:
+    docstrings:
+      enabled: false
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+  path_instructions:
+    - path: "src/smaps.rs"
+      instructions: >-
+        Verify per-mapping smaps parsing, full per-process and 7-field page
+        breakdown reconciliation (preventing cross-process cancellation),
+        checked arithmetic in PE/COFF section header parsing, manifest SHA-256
+        verification before section joins, zero cross-architecture fallback,
+        and complete path/username redaction (including consecutive slashes
+        and bracketed VMA names).
+    - path: "src/pmu.rs"
+      instructions: >-
+        Verify unmultiplexed 2-counter baseline ordering, <=3 HW counters per
+        simpleperf batch, time_enabled/time_running/starved-counter/drift
+        checks, per-PID RWX gating on HEX_JIT_MAP lookups, and preservation of
+        PEB main+0xRVA attribution.
+    - path: "scripts/**"
+      instructions: >-
+        Check strict POSIX sh compatibility (Android /system/bin/sh), quoting,
+        set -f / IFS hygiene, zero eval or shell-injection paths, and clean
+        exit codes.
+    - path: "src/report/**"
+      instructions: >-
+        Verify all dynamic strings (paths, symbols, hex_env, errors) are
+        HTML-escaped and that legacy JSONL archives remain 100% readable.
+knowledge_base:
+  web_search:
+    enabled: false
+  linked_repositories:
+    - repository: kaosjammo/hex
+      instructions: >-
+        The HEX ARM64EC translation engine benchmarked by TRIWIZARD.
