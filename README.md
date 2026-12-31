@@ -26,7 +26,23 @@ All structured OpenTTD benchmark runs are committed as raw JSONL alongside self-
 
 ### Pixel 7 Pro (`pixel-7-pro`, Tensor G2 / GS201, Android 17)
 
-#### Unified HEX v2 release (`pixel7pro-forensics-unified-v2`, HEX `4cbeadc`, full PMU + smaps + ThermalHAL + `time_in_state`)
+#### Unified HEX v2 `v0.3.0` release (`pixel7pro-forensics-v030`, HEX `eb9aaf4`, exact 2-counter PMU + `HEX_JIT_MAP` guest-RVA attribution + smaps + ThermalHAL + `time_in_state`)
+
+- **Raw log & dashboard**: [`results/pixel7pro-forensics-v030.jsonl`](results/pixel7pro-forensics-v030.jsonl) · [`reports/pixel7pro-forensics-v030.html`](reports/pixel7pro-forensics-v030.html)
+- **Setup**: Unified HEX `v0.3.0` (`eb9aaf4`, `hex.dll` SHA-256 `0af35de2d512` — Waves 2–7 including AVX2/XSAVE/F16C/ADX, Wave 3 PSS compaction, `STP` pairing, `PrivateFrameLoop`/`PrivateFrameGprLoop`, `ByteZeroScanLoop`, `PrivStackBitSetFold`, unified `CheckedStripMineLoop`, 1–3 target `HEX_INDIRECT_PIC`, and opt-in `HEX_JIT_MAP`), 3 shuffled warm iterations, OpenTTD 16.0 `busy-network.sav`, 100,000 − 20 = 99,980 paired ticks, `android-direct`, **0 forensics errors across all 6 engines**, dedicated unmultiplexed 2-counter PMU baseline (`EXACT`), timed-path `HEX_JIT_MAP` guest-RVA cycle attribution, and all 18/18 saves matching canonical SHA-256 `2195e19eb756b5693f5fabec7e5c719d42e50daff0e7e9342cfd2f03aab02a7e`.
+
+| Engine | Binary SHA-256 (prefix) | Median 100k Wall | Median Paired Δ | Median ticks/s | vs FEX (TSO=1) | vs Native | Cycles (100k−20t)* | Insns (100k−20t)* | IPC* | 9-PID PSS (100k) | Peak BIG °C | Policy GHz·s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Native ARM64 | `65a9ca9aeb01` (exe) | 4.768 s | 2.546 s | 39,263 | 192.7% | 100.0% | 7.20B | 15.01B | 2.09 | 162.9 MiB | 67 °C | 30.69 |
+| **HEX v2 (TSO=1, `v0.3.0`)** | `0af35de2d512` | **6.900 s** | **4.145 s** | **24,120** | **118.4%** | **61.4%** | **12.21B** | **29.87B** | **2.45** | **181.4 MiB** | **75 °C** | **41.38** |
+| FEX (TSO=0) | `c374dbee9a58` | 7.337 s | 4.487 s | 22,281 | 109.3% | 56.7% | 13.37B | 32.10B | 2.40 | 189.0 MiB | 74 °C | 43.01 |
+| FEX (TSO=1) | `c374dbee9a58` | 7.681 s | 4.907 s | 20,377 | 100.0% | 51.9% | 14.29B | 35.75B | 2.50 | 184.9 MiB | 73 °C | 44.49 |
+| Box64EC | `16efb02c7c16` | 8.203 s | 5.471 s | 18,273 | 89.7% | 46.5% | 15.80B | 36.12B | 2.29 | 272.3 MiB | 74 °C | 47.52 |
+| HEX Stage 3A (`v0.3.0`) | `0af35de2d512` | 68.134 s | 60.724 s | 1,646 | 8.1% | 4.2% | 171.55B | 324.04B | 1.89 | 197.2 MiB | 76 °C | 336.73 |
+
+*\*Dedicated un-multiplexed 2-counter `simpleperf stat` batch 0 (`cpu-cycles:u,instructions:u`, `EXACT` coverage across all 6 engines), paired 100,000 − 20 tick delta. TRIWIZARD `v0.3.0` also adds per-mapping `smaps` + manifest-verified PE-section PSS attribution (`src/smaps.rs`) and repeatable `--hex-env KEY=VAL` A/B passthrough.*
+
+#### Prior unified HEX v2 `v0.2.0` release (`pixel7pro-forensics-unified-v2`, HEX `4cbeadc`)
 
 - **Raw log & dashboard**: [`results/pixel7pro-forensics-unified-v2.jsonl`](results/pixel7pro-forensics-unified-v2.jsonl) · [`reports/pixel7pro-forensics-unified-v2.html`](reports/pixel7pro-forensics-unified-v2.html)
 - **Setup**: Unified HEX commit `4cbeadc` (`hex.dll` SHA-256 `1b51d5110b2c`, consolidating `feat/hex-compat-perf`, `feat/hex-rune-v2-perf`, ARM64X CRT intrinsics, 2× macro-fused AES-CTR, 5 ALCHEMY silicon-cleared fusions, 3-slot `EaCache`, loop-header peeling, and PSS/XSTATE upgrades), 3 shuffled warm iterations, OpenTTD 16.0 `busy-network.sav`, 100,000 − 20 = 99,980 paired ticks, `android-direct`, **0 forensics errors across all 6 engines** (including `HEX_PROFILE=1` and restored `hex-stage3a` 3/3 PASS), all 18/18 saves matching canonical SHA-256 `2195e19eb756b5693f5fabec7e5c719d42e50daff0e7e9342cfd2f03aab02a7e`.
