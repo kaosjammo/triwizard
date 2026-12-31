@@ -741,8 +741,10 @@ fn comparison_groups(rows: &[Trial]) -> Result<Groups<'_>> {
         let group = groups.entry(key).or_default();
         if let Some(other) = group.first() {
             ensure!(
-                other.row.exe_sha256 == r.exe_sha256 && other.row.dll_sha256 == r.dll_sha256,
-                "binary changed within run"
+                other.row.exe_sha256 == r.exe_sha256
+                    && other.row.dll_sha256 == r.dll_sha256
+                    && other.row.hex_env == r.hex_env,
+                "binary or HEX env changed within run"
             );
         }
         group.push(t);

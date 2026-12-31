@@ -74,7 +74,7 @@ fn prepare_reference(n: u64, repo: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn run(lab: Option<Lab>, r: Run, repo: &Path) -> Result<()> {
+pub fn run(lab: Option<Lab>, r: Run, repo: &Path, hex_dll: Option<&Path>) -> Result<()> {
     ensure!(
         !r.label.is_empty()
             && r.label
@@ -108,7 +108,7 @@ pub fn run(lab: Option<Lab>, r: Run, repo: &Path) -> Result<()> {
     );
     if let Some(id) = &r.device {
         ensure!(!r.suite.iter().any(|s| s == "openttd"), "use gameplay");
-        return android::run(id, &r, &file, repo);
+        return android::run(id, &r, &file, repo, hex_dll);
     }
     ensure!(
         !r.suite.iter().any(|s| s == "bottleneck"),

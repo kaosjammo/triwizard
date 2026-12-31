@@ -166,7 +166,7 @@ apply_hex_env() {
                 k=${kv%%=*}
                 v=${kv#*=}
                 case "$k" in
-                    HEX_ENGINE|HEX_PROFILE|HEX_V2_HOT|HEX_JIT_MAP) set +f; exit 64 ;;
+                    HEX_|HEX_ENGINE|HEX_PROFILE|HEX_V2_HOT|HEX_JIT_MAP) set +f; exit 64 ;;
                     *[!A-Z0-9_]*) set +f; exit 64 ;;
                 esac
                 case "$v" in

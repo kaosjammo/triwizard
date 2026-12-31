@@ -703,6 +703,7 @@ trap - EXIT"
         n: u64,
         probe: &pmu::Probe,
         repo: &Path,
+        hex_dll: Option<&Path>,
     ) -> pmu::Forensics {
         let hex_env = r.parsed_hex_env().unwrap_or_default();
         let mut f = pmu::Forensics {
@@ -803,7 +804,7 @@ trap - EXIT"
                 Err(err) => error("profile", err),
             }
         }
-        let pe_catalog = smaps::PeCatalog::for_engine(repo, e);
+        let pe_catalog = smaps::PeCatalog::for_engine(repo, e, hex_dll, &self.manifest);
         for ticks in [20, n] {
             eprintln!("{e} · smaps · {ticks} ticks");
             match self
@@ -922,7 +923,13 @@ impl Backend for Android {
         bail!("no execution mode")
     }
 }
-fn on_device(d: Device, r: &Run, file: &Mutex<fs::File>, repo: &Path) -> Result<()> {
+fn on_device(
+    d: Device,
+    r: &Run,
+    file: &Mutex<fs::File>,
+    repo: &Path,
+    hex_dll: Option<&Path>,
+) -> Result<()> {
     let mut b = Android::open(d)?;
     let engines = if r.long_baseline() {
         b.oracle = Some(RefCell::default());
@@ -966,7 +973,7 @@ fn on_device(d: Device, r: &Run, file: &Mutex<fs::File>, repo: &Path) -> Result<
             for mut t in last {
                 let n = t.baseline.as_ref().context("missing baseline")?.ticks;
                 t.row.unix_s = runner::now();
-                t.forensics = Some(b.diagnose(r, &t.row.engine, n, &probe, repo));
+                t.forensics = Some(b.diagnose(r, &t.row.engine, n, &probe, repo, hex_dll));
                 t.diagnostic = true;
                 t.row.workload = "openttd-forensics".into();
                 t.row.samples.clear();
@@ -979,20 +986,26 @@ fn on_device(d: Device, r: &Run, file: &Mutex<fs::File>, repo: &Path) -> Result<
     shell(&b.device.serial, &format!("{GUARD}\nrmdir triwizard/.lock"))?;
     result
 }
-pub fn run(target: &str, r: &Run, file: &Mutex<fs::File>, repo: &Path) -> Result<()> {
+pub fn run(
+    target: &str,
+    r: &Run,
+    file: &Mutex<fs::File>,
+    repo: &Path,
+    hex_dll: Option<&Path>,
+) -> Result<()> {
     let devices = select(Some(target), false)?;
     let results: Vec<_> = if r.parallel_devices {
         std::thread::scope(|scope| {
             let jobs: Vec<_> = devices
                 .into_iter()
-                .map(|d| scope.spawn(move || on_device(d, r, file, repo)))
+                .map(|d| scope.spawn(move || on_device(d, r, file, repo, hex_dll)))
                 .collect();
             jobs.into_iter().map(|j| j.join().unwrap()).collect()
         })
     } else {
         devices
             .into_iter()
-            .map(|d| on_device(d, r, file, repo))
+            .map(|d| on_device(d, r, file, repo, hex_dll))
             .collect()
     };
     let errors = results

@@ -46,6 +46,12 @@ pub struct PageBreakdown {
     pub anonymous_kib: u64,
 }
 
+fn close_kib(a: u64, b: u64, min_kib: u64) -> bool {
+    (a == 0 && b == 0)
+        || a.abs_diff(b) <= min_kib
+        || (b > 0 && a.abs_diff(b) as f64 <= 0.01 * b as f64)
+}
+
 impl PageBreakdown {
     pub fn is_zero(&self) -> bool {
         *self == Self::default()
@@ -58,6 +64,22 @@ impl PageBreakdown {
             || self.private_clean_kib > 0
             || self.private_dirty_kib > 0
             || self.anonymous_kib > 0
+    }
+    pub fn has_breakdown(&self) -> bool {
+        self.shared_clean_kib > 0
+            || self.shared_dirty_kib > 0
+            || self.private_clean_kib > 0
+            || self.private_dirty_kib > 0
+            || self.anonymous_kib > 0
+    }
+    pub fn same_resident(&self, other: &Self) -> bool {
+        self.pss_kib == other.pss_kib
+            && self.rss_kib == other.rss_kib
+            && self.shared_clean_kib == other.shared_clean_kib
+            && self.shared_dirty_kib == other.shared_dirty_kib
+            && self.private_clean_kib == other.private_clean_kib
+            && self.private_dirty_kib == other.private_dirty_kib
+            && self.anonymous_kib == other.anonymous_kib
     }
     pub fn as_memory(&self) -> Memory {
         Memory {
@@ -106,11 +128,19 @@ pub struct ProcessSummary {
 
 impl ProcessSummary {
     pub fn reconciled(&self) -> bool {
-        let close = |a: u64, b: u64| {
-            (a == 0 && b == 0) || (b > 0 && a.abs_diff(b) as f64 <= 0.01 * b as f64)
-        };
-        close(self.total.pss_kib, self.rollup.pss_kib)
-            && close(self.total.rss_kib, self.rollup.rss_kib)
+        if !close_kib(self.total.pss_kib, self.rollup.pss_kib, 4)
+            || !close_kib(self.total.rss_kib, self.rollup.rss_kib, 4)
+        {
+            return false;
+        }
+        if self.rollup.has_breakdown() {
+            return close_kib(self.total.shared_clean_kib, self.rollup.shared_clean_kib, 4)
+                && close_kib(self.total.shared_dirty_kib, self.rollup.shared_dirty_kib, 4)
+                && close_kib(self.total.private_clean_kib, self.rollup.private_clean_kib, 4)
+                && close_kib(self.total.private_dirty_kib, self.rollup.private_dirty_kib, 4)
+                && close_kib(self.total.anonymous_kib, self.rollup.anonymous_kib, 4);
+        }
+        true
     }
 }
 
@@ -149,7 +179,8 @@ impl Snapshot {
         close(self.total.pss, self.rollup.pss) && close(self.total.rss, self.rollup.rss)
     }
 
-    /// Reconcile summed per-mapping and per-process totals against the snapshot total and rollup.
+    /// Reconcile summed per-mapping, per-bucket, and per-process totals (including all 5
+    /// clean/dirty/anonymous breakdown fields) against the snapshot totals and kernel rollup.
     pub fn fully_reconciled(&self) -> bool {
         if !self.reconciled() {
             return false;
@@ -159,14 +190,32 @@ impl Snapshot {
             for m in &self.mappings {
                 m_sum += m.pages;
             }
-            if m_sum.pss_kib != self.total.pss || m_sum.rss_kib != self.total.rss {
+            if m_sum.pss_kib != self.total.pss
+                || m_sum.rss_kib != self.total.rss
+                || !m_sum.same_resident(&self.total_pages)
+            {
+                return false;
+            }
+        }
+        if !self.bucket_pages.is_empty() {
+            let mut b_sum = PageBreakdown::default();
+            for b in self.bucket_pages.values() {
+                b_sum += *b;
+            }
+            if !b_sum.same_resident(&self.total_pages) {
                 return false;
             }
         }
         if !self.processes.is_empty() {
+            if self.processes.len() != self.pids.len() {
+                return false;
+            }
             let mut p_total = PageBreakdown::default();
             let mut p_rollup = PageBreakdown::default();
             for p in &self.processes {
+                if !p.reconciled() {
+                    return false;
+                }
                 p_total += p.total;
                 p_rollup += p.rollup;
             }
@@ -174,7 +223,35 @@ impl Snapshot {
                 || p_total.rss_kib != self.total.rss
                 || p_rollup.pss_kib != self.rollup.pss
                 || p_rollup.rss_kib != self.rollup.rss
+                || !p_total.same_resident(&self.total_pages)
+                || !p_rollup.same_resident(&self.rollup_pages)
             {
+                return false;
+            }
+        }
+        if self.rollup_pages.has_breakdown() {
+            let tol = 4u64.saturating_mul(self.pids.len().max(1) as u64);
+            if !close_kib(
+                self.total_pages.shared_clean_kib,
+                self.rollup_pages.shared_clean_kib,
+                tol,
+            ) || !close_kib(
+                self.total_pages.shared_dirty_kib,
+                self.rollup_pages.shared_dirty_kib,
+                tol,
+            ) || !close_kib(
+                self.total_pages.private_clean_kib,
+                self.rollup_pages.private_clean_kib,
+                tol,
+            ) || !close_kib(
+                self.total_pages.private_dirty_kib,
+                self.rollup_pages.private_dirty_kib,
+                tol,
+            ) || !close_kib(
+                self.total_pages.anonymous_kib,
+                self.rollup_pages.anonymous_kib,
+                tol,
+            ) {
                 return false;
             }
         }
@@ -182,8 +259,56 @@ impl Snapshot {
     }
 }
 
-/// Sanitize a VMA backing path so host `/home/...` or `/Users/...` directories and
-/// deployment-local prefixes never leak into archived JSONL or HTML reports.
+fn redact_home_segments(s: &str) -> String {
+    let mut cur = s.to_owned();
+    for marker in ["/home/", "/Users/"] {
+        while let Some(idx) = cur.find(marker) {
+            let after = idx + marker.len();
+            let user_end = cur[after..]
+                .find(['/', ' ', '\t', ']'])
+                .map_or(cur.len(), |o| after + o);
+            let mut prefix_end = idx;
+            while prefix_end > 0 && cur.as_bytes()[prefix_end - 1] == b'/' {
+                prefix_end -= 1;
+            }
+            let mut next = String::with_capacity(cur.len());
+            next.push_str(&cur[..prefix_end]);
+            next.push_str("<host>");
+            next.push_str(&cur[user_end..]);
+            cur = next;
+        }
+    }
+    cur
+}
+
+fn redact_wine_user_dir(s: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    for needle in ["drive_c/users/", "<drive_c>/users/"] {
+        if let Some(idx) = lower.find(needle) {
+            let start = idx + needle.len();
+            let end = s[start..]
+                .find(['/', ' ', '\t', ']'])
+                .map_or(s.len(), |o| start + o);
+            let uname = &s[start..end];
+            if !uname.is_empty()
+                && !matches!(
+                    uname.to_ascii_lowercase().as_str(),
+                    "public" | "default" | "steamuser" | "<user>"
+                )
+            {
+                let mut out = String::with_capacity(s.len());
+                out.push_str(&s[..start]);
+                out.push_str("<user>");
+                out.push_str(&s[end..]);
+                return out;
+            }
+        }
+    }
+    s.to_owned()
+}
+
+/// Sanitize a VMA backing path so host `/home/...`, `/Users/...`, and Wine `users/<name>/`
+/// directories never leak into archived JSONL or HTML reports.
 pub fn sanitize_path(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -213,18 +338,26 @@ pub fn sanitize_path(raw: &str) -> String {
         format!("<drive_c>/{rest}")
     } else if let Some(rest) = core.strip_prefix("/work/") {
         format!("<work>/{rest}")
-    } else if core.starts_with("/home/") || core.starts_with("/Users/") {
-        if let Some((_, tail)) = core.split_once("/prefix/drive_c/") {
-            format!("<drive_c>/{tail}")
-        } else if let Some((_, tail)) = core.split_once("/.toolchain/arm64-sysroot/") {
-            format!("<sys>/{tail}")
-        } else {
-            let file = core.rsplit('/').next().unwrap_or("redacted");
-            format!("<host>/{file}")
-        }
+    } else if let Some((_, tail)) = core.split_once("/prefix/drive_c/") {
+        format!("<drive_c>/{tail}")
+    } else if let Some((_, tail)) = core.split_once("/.toolchain/arm64-sysroot/") {
+        format!("<sys>/{tail}")
     } else {
         core.to_owned()
     };
+    if !(out.starts_with('[') && out.ends_with(']')) {
+        out = redact_home_segments(&out);
+        if let Some(rest) = out.strip_prefix("<host>") {
+            let trimmed_rest = rest.trim_matches('/');
+            if trimmed_rest.is_empty() {
+                out = "<host>".to_owned();
+            } else if trimmed_rest.contains('/') {
+                let file = trimmed_rest.rsplit('/').next().unwrap_or("redacted");
+                out = format!("<host>/{file}");
+            }
+        }
+        out = redact_wine_user_dir(&out);
+    }
     if deleted {
         out.push_str(" (deleted)");
     }
@@ -375,6 +508,7 @@ pub fn parse(text: &str) -> Result<Snapshot> {
             let (start_hex, end_hex) = range.split_once('-').context("bad VMA range")?;
             let start = u64::from_str_radix(start_hex, 16).context("bad VMA start")?;
             let end = u64::from_str_radix(end_hex, 16).context("bad VMA end")?;
+            ensure!(end >= start, "inverted VMA range {range}");
             let offset = u64::from_str_radix(offset_hex, 16).context("bad VMA offset")?;
             let raw_path = fields.collect::<Vec<_>>().join(" ");
             let path = sanitize_path(&raw_path);
@@ -450,12 +584,14 @@ pub struct PeLayout {
 }
 
 fn le_u16(b: &[u8], off: usize) -> Option<u16> {
-    let s = b.get(off..off + 2)?;
+    let end = off.checked_add(2)?;
+    let s = b.get(off..end)?;
     Some(u16::from_le_bytes([s[0], s[1]]))
 }
 
 fn le_u32(b: &[u8], off: usize) -> Option<u32> {
-    let s = b.get(off..off + 4)?;
+    let end = off.checked_add(4)?;
+    let s = b.get(off..end)?;
     Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
@@ -465,21 +601,21 @@ pub fn parse_pe_sections(bytes: &[u8]) -> Option<PeLayout> {
         return None;
     }
     let pe_off = le_u32(bytes, 0x3c)? as usize;
-    if bytes.get(pe_off..pe_off + 4) != Some(b"PE\0\0") {
+    if bytes.get(pe_off..pe_off.checked_add(4)?) != Some(b"PE\0\0") {
         return None;
     }
     let coff = pe_off.checked_add(4)?;
-    let num_sections = le_u16(bytes, coff + 2)? as usize;
-    let symtab_off = le_u32(bytes, coff + 8)? as usize;
-    let num_syms = le_u32(bytes, coff + 12)? as usize;
-    let opt_size = le_u16(bytes, coff + 16)? as usize;
+    let num_sections = le_u16(bytes, coff.checked_add(2)?)? as usize;
+    let symtab_off = le_u32(bytes, coff.checked_add(8)?)? as usize;
+    let num_syms = le_u32(bytes, coff.checked_add(12)?)? as usize;
+    let opt_size = le_u16(bytes, coff.checked_add(16)?)? as usize;
     let opt = coff.checked_add(20)?;
     let magic = le_u16(bytes, opt)?;
     if !matches!(magic, 0x10b | 0x20b) || opt_size < 64 {
         return None;
     }
-    let size_of_image = le_u32(bytes, opt + 56)? as u64;
-    let size_of_headers = le_u32(bytes, opt + 60)? as u64;
+    let size_of_image = le_u32(bytes, opt.checked_add(56)?)? as u64;
+    let size_of_headers = le_u32(bytes, opt.checked_add(60)?)? as u64;
     let strtab_off = if symtab_off > 0 && num_syms > 0 {
         symtab_off.checked_add(num_syms.checked_mul(18)?)
     } else {
@@ -489,7 +625,9 @@ pub fn parse_pe_sections(bytes: &[u8]) -> Option<PeLayout> {
     let mut sec_off = opt.checked_add(opt_size)?;
     let mut sections = Vec::with_capacity(num_sections.min(128));
     for _ in 0..num_sections {
-        let raw_name = bytes.get(sec_off..sec_off + 8)?;
+        let sec_end = sec_off.checked_add(40)?;
+        let sec = bytes.get(sec_off..sec_end)?;
+        let raw_name = &sec[0..8];
         let raw_str = std::str::from_utf8(raw_name)
             .ok()
             .unwrap_or("")
@@ -504,10 +642,10 @@ pub fn parse_pe_sections(bytes: &[u8]) -> Option<PeLayout> {
         } else {
             raw_str.to_owned()
         };
-        let virtual_size = le_u32(bytes, sec_off + 8)? as u64;
-        let virtual_address = le_u32(bytes, sec_off + 12)? as u64;
-        let raw_size = le_u32(bytes, sec_off + 16)? as u64;
-        let raw_offset = le_u32(bytes, sec_off + 20)? as u64;
+        let virtual_size = le_u32(sec, 8)? as u64;
+        let virtual_address = le_u32(sec, 12)? as u64;
+        let raw_size = le_u32(sec, 16)? as u64;
+        let raw_offset = le_u32(sec, 20)? as u64;
         sections.push(PeSection {
             name: if name.is_empty() {
                 "unknown".into()
@@ -519,7 +657,7 @@ pub fn parse_pe_sections(bytes: &[u8]) -> Option<PeLayout> {
             raw_offset,
             raw_size,
         });
-        sec_off = sec_off.checked_add(40)?;
+        sec_off = sec_end;
     }
     Some(PeLayout {
         size_of_headers,
@@ -610,17 +748,30 @@ impl PeCatalog {
         }
     }
 
-    pub fn insert_file(&mut self, path: &Path) -> bool {
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            return false;
-        };
+    pub fn insert_file_verified(
+        &mut self,
+        key: &str,
+        path: &Path,
+        expected_sha256: Option<&str>,
+    ) -> bool {
         let Ok(bytes) = fs::read(path) else {
             return false;
         };
-        self.insert_bytes(name, &bytes)
+        if let Some(want) = expected_sha256
+            && digest(&bytes) != want
+        {
+            return false;
+        }
+        self.insert_bytes(key, &bytes)
     }
 
-    pub fn add_dir(&mut self, dir: &Path) {
+    fn add_wine_dir(
+        &mut self,
+        dir: &Path,
+        arch_prefix: &str,
+        manifest_prefix: &str,
+        manifest: &BTreeMap<String, String>,
+    ) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
@@ -633,35 +784,103 @@ impl PeCatalog {
                     "dll" | "exe" | "drv" | "sys"
                 )
             {
-                let key = p
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                if !self.layouts.contains_key(&key) {
-                    self.insert_file(&p);
+                let Some(file) = p.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let manifest_key = format!("{manifest_prefix}/{file}");
+                let expected = manifest.get(&manifest_key).map(String::as_str);
+                let Ok(bytes) = fs::read(&p) else {
+                    continue;
+                };
+                if let Some(want) = expected
+                    && digest(&bytes) != want
+                {
+                    continue;
+                }
+                if let Some(layout) = parse_pe_sections(&bytes) {
+                    let lower = file.to_ascii_lowercase();
+                    self.layouts
+                        .insert(format!("{arch_prefix}/{lower}"), layout.clone());
+                    self.layouts.entry(lower).or_insert(layout);
                 }
             }
         }
     }
 
-    /// Build a best-effort engine-aware PE catalog from local Hangover Wine sysroot and workload caches.
-    pub fn for_engine(repo: &Path, engine: &str) -> Self {
+    /// Build a manifest-verified, engine-aware PE catalog from local Hangover Wine sysroot and
+    /// workload caches. When `manifest` contains an expected SHA-256 for an image, local files
+    /// whose digest does not match are skipped so rebuilt or custom binaries never mis-join.
+    pub fn for_engine(
+        repo: &Path,
+        engine: &str,
+        hex_dll_override: Option<&Path>,
+        manifest: &BTreeMap<String, String>,
+    ) -> Self {
         let mut cat = Self::default();
         if engine == "native" {
-            cat.insert_file(Path::new(".cache/workloads/openttd-arm64/openttd.exe"));
+            cat.insert_file_verified(
+                "openttd.exe",
+                Path::new(".cache/workloads/openttd-arm64/openttd.exe"),
+                manifest
+                    .get("work/openttd-arm64/openttd.exe")
+                    .map(String::as_str),
+            );
         } else {
-            cat.insert_file(&repo.join(".cache/openttd/openttd.exe"));
+            cat.insert_file_verified(
+                "openttd.exe",
+                &repo.join(".cache/openttd/openttd.exe"),
+                manifest.get("work/ttd/openttd.exe").map(String::as_str),
+            );
         }
-        cat.insert_file(&repo.join("target/hex-dll/hex.dll"));
-        cat.insert_file(Path::new(".cache/engines/box64ec/box64ec.dll"));
-        cat.add_dir(&repo.join(".toolchain/arm64-sysroot/usr/lib/wine/aarch64-windows"));
-        cat.add_dir(&repo.join(".toolchain/arm64-sysroot/usr/lib/wine/x86_64-windows"));
+        let hex_manifest_key = if engine == "hex-stage2" {
+            "engines/stage2/hex.dll"
+        } else {
+            "engines/hex.dll"
+        };
+        let hex_expected = manifest.get(hex_manifest_key).map(String::as_str);
+        let default_hex = if engine == "hex-stage2" {
+            PathBuf::from(".cache/hex.dll")
+        } else {
+            repo.join("target/hex-dll/hex.dll")
+        };
+        let hex_path = hex_dll_override.unwrap_or(&default_hex);
+        cat.insert_file_verified("hex.dll", hex_path, hex_expected);
+        cat.insert_file_verified(
+            "box64ec.dll",
+            Path::new(".cache/engines/box64ec/box64ec.dll"),
+            manifest
+                .get("engines/libarm64ecbox64.dll")
+                .map(String::as_str),
+        );
+        cat.add_wine_dir(
+            &repo.join(".toolchain/arm64-sysroot/usr/lib/wine/aarch64-windows"),
+            "aarch64-windows",
+            "sys/usr/lib/wine/aarch64-windows",
+            manifest,
+        );
+        cat.add_wine_dir(
+            &repo.join(".toolchain/arm64-sysroot/usr/lib/wine/x86_64-windows"),
+            "x86_64-windows",
+            "sys/usr/lib/wine/x86_64-windows",
+            manifest,
+        );
         cat
     }
 
-    pub fn get(&self, name: &str) -> Option<&PeLayout> {
-        self.layouts.get(&name.to_ascii_lowercase())
+    pub fn get_for_path(&self, name: &str, vma_path: &str) -> Option<&PeLayout> {
+        let lower_name = name.to_ascii_lowercase();
+        let lower_path = vma_path.to_ascii_lowercase();
+        if lower_path.contains("/x86_64-windows/")
+            && let Some(l) = self.layouts.get(&format!("x86_64-windows/{lower_name}"))
+        {
+            return Some(l);
+        }
+        if lower_path.contains("/aarch64-windows/")
+            && let Some(l) = self.layouts.get(&format!("aarch64-windows/{lower_name}"))
+        {
+            return Some(l);
+        }
+        self.layouts.get(&lower_name)
     }
 }
 
@@ -698,7 +917,7 @@ impl Snapshot {
         // page had zero RSS) so anonymous `[anon:tw-pe:<name>]` VMAs can be joined by exact RVA.
         let mut bases: BTreeMap<(u32, String), Vec<u64>> = BTreeMap::new();
         for m in &self.mappings {
-            if !is_pe_bucket(&m.bucket) {
+            if !is_pe_bucket(&m.bucket) || m.end < m.start {
                 continue;
             }
             if let Some((name, is_anon_tw)) = pe_image_name(&m.path)
@@ -706,7 +925,7 @@ impl Snapshot {
             {
                 if m.offset == 0 {
                     bases.entry((m.pid, name)).or_default().push(m.start);
-                } else if let Some(layout) = catalog.get(&name) {
+                } else if let Some(layout) = catalog.get_for_path(&name, &m.path) {
                     let mut matches = layout
                         .sections
                         .iter()
@@ -734,9 +953,11 @@ impl Snapshot {
                 continue;
             };
             any_pe = true;
-            let vma_len = m.end.saturating_sub(m.start);
-            let section = if let Some(layout) = catalog.get(&img) {
+            let section = if m.end < m.start {
+                "unknown".into()
+            } else if let Some(layout) = catalog.get_for_path(&img, &m.path) {
                 resolved.insert(img.clone());
+                let vma_len = m.end - m.start;
                 if !is_anon_tw {
                     layout.section_for_file_range(m.offset, vma_len)
                 } else if let Some(cands) = bases.get(&(m.pid, img.clone())) {
@@ -749,7 +970,10 @@ impl Snapshot {
                         }
                     }
                     match matched_base {
-                        Some(base) => layout.section_for_rva_range(m.start - base, m.end - base),
+                        Some(base) => match (m.start.checked_sub(base), m.end.checked_sub(base)) {
+                            (Some(rs), Some(re)) => layout.section_for_rva_range(rs, re),
+                            _ => "unknown".into(),
+                        },
                         None => "unknown".into(),
                     }
                 } else {
@@ -986,15 +1210,195 @@ TW-END
 
     #[test]
     fn sanitize_path_redacts_host_paths_and_preserves_deleted() {
+        assert_eq!(sanitize_path("/home/alice"), "<host>");
+        assert_eq!(sanitize_path("/home/alice/"), "<host>");
         assert_eq!(
             sanitize_path("/home/alice/projects/hex/target/hex.dll"),
             "<host>/hex.dll"
         );
         assert_eq!(
+            sanitize_path("/memfd:/home/alice/foo"),
+            "/memfd:<host>/foo"
+        );
+        assert_eq!(sanitize_path("//home/alice/foo"), "<host>/foo");
+        assert_eq!(sanitize_path("/var/home/alice/foo"), "/var<host>/foo");
+        assert_eq!(
             sanitize_path("/Users/bob/wine/prefix/drive_c/windows/ntdll.dll (deleted)"),
             "<drive_c>/windows/ntdll.dll (deleted)"
         );
-        assert_eq!(sanitize_path("[anon:tw-pe:openttd.exe]"), "[anon:tw-pe:openttd.exe]");
+        assert_eq!(
+            sanitize_path(
+                "/data/local/tmp/triwizard/runs/hex-v2-warm/prefix/drive_c/users/alice/AppData/x.dll"
+            ),
+            "<drive_c>/users/<user>/AppData/x.dll"
+        );
+        assert_eq!(
+            sanitize_path(
+                "/data/local/tmp/triwizard/runs/hex-v2-warm/prefix/drive_c/users/Public/x.dll"
+            ),
+            "<drive_c>/users/Public/x.dll"
+        );
+        assert_eq!(
+            sanitize_path("[anon:tw-pe:openttd.exe]"),
+            "[anon:tw-pe:openttd.exe]"
+        );
         assert_eq!(sanitize_path("[anon:/home/alice/foo]"), "[anon:redacted]");
+    }
+
+    #[test]
+    fn reconciliation_catches_cross_process_cancellation_and_breakdown_drift() {
+        // PID 10 has +20 KiB vs rollup, PID 20 has -20 KiB vs rollup: aggregate cancels out,
+        // so `reconciled()` passes, but `fully_reconciled()` MUST catch the per-process drift.
+        let raw = "\
+TW-SNAPSHOT exit-save
+TW-PID 10 wine
+1000-2000 rw-p 0 00:00 0 [heap]
+Size: 100 kB
+Rss: 120 kB
+Pss: 120 kB
+Shared_Clean: 0 kB
+Shared_Dirty: 0 kB
+Private_Clean: 0 kB
+Private_Dirty: 120 kB
+Anonymous: 120 kB
+TW-ROLLUP
+Pss: 100 kB
+Rss: 120 kB
+Shared_Clean: 0 kB
+Shared_Dirty: 0 kB
+Private_Clean: 0 kB
+Private_Dirty: 120 kB
+Anonymous: 120 kB
+TW-END
+TW-PID 20 wineserver
+1000-2000 rw-p 0 00:00 0 [heap]
+Size: 100 kB
+Rss: 80 kB
+Pss: 80 kB
+Shared_Clean: 0 kB
+Shared_Dirty: 0 kB
+Private_Clean: 0 kB
+Private_Dirty: 80 kB
+Anonymous: 80 kB
+TW-ROLLUP
+Pss: 100 kB
+Rss: 80 kB
+Shared_Clean: 0 kB
+Shared_Dirty: 0 kB
+Private_Clean: 0 kB
+Private_Dirty: 80 kB
+Anonymous: 80 kB
+TW-END
+";
+        let snap = parse(raw).unwrap();
+        assert!(snap.reconciled());
+        assert!(!snap.fully_reconciled());
+
+        // Matching PSS/RSS but drifted Private_Dirty vs rollup must also fail fully_reconciled().
+        let drifted_pd = "\
+TW-SNAPSHOT exit-save
+TW-PID 10 wine
+1000-2000 rw-p 0 00:00 0 [heap]
+Size: 100 kB
+Rss: 100 kB
+Pss: 100 kB
+Shared_Clean: 0 kB
+Shared_Dirty: 0 kB
+Private_Clean: 0 kB
+Private_Dirty: 100 kB
+Anonymous: 100 kB
+TW-ROLLUP
+Pss: 100 kB
+Rss: 100 kB
+Shared_Clean: 0 kB
+Shared_Dirty: 0 kB
+Private_Clean: 50 kB
+Private_Dirty: 50 kB
+Anonymous: 100 kB
+TW-END
+";
+        let mut s2 = parse(drifted_pd).unwrap();
+        assert!(s2.reconciled());
+        assert!(!s2.fully_reconciled());
+
+        // Missing process entry (processes.len() != pids.len()) fails fully_reconciled().
+        s2.rollup_pages.private_clean_kib = 0;
+        s2.rollup_pages.private_dirty_kib = 100;
+        s2.processes[0].rollup.private_clean_kib = 0;
+        s2.processes[0].rollup.private_dirty_kib = 100;
+        assert!(s2.fully_reconciled());
+        s2.pids.insert(99, "orphan".into());
+        assert!(!s2.fully_reconciled());
+    }
+
+    #[test]
+    fn pe_parser_bounds_inverted_vma_manifest_verification_and_arch_disambiguation() {
+        // Inverted VMA range rejected by parse().
+        let inverted = "TW-SNAPSHOT live\nTW-PID 1 wine\n2000-1000 r-xp 0 00:00 0\nPss: 4 kB\nRss: 4 kB\nTW-ROLLUP\nPss: 4 kB\nRss: 4 kB\nTW-END\n";
+        assert!(parse(inverted).is_err());
+
+        // Overflowing e_lfanew and truncated 40-byte section header return None cleanly.
+        let mut bad_pe = vec![0u8; 0x200];
+        bad_pe[0..2].copy_from_slice(b"MZ");
+        bad_pe[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_pe_sections(&bad_pe).is_none());
+
+        let mut trunc = synthetic_pe(&[(".text", 0x1000, 0x1000, 0x1000, 0x1000)], 0x2000);
+        // Truncate inside the 40-byte section header (keep only 28 bytes of section table).
+        trunc.truncate(0x80 + 4 + 20 + 0xf0 + 28);
+        assert!(parse_pe_sections(&trunc).is_none());
+
+        // Arch disambiguation: aarch64-windows vs x86_64-windows with distinct layouts.
+        let pe_arm = synthetic_pe(&[(".text", 0x1000, 0x1000, 0x1000, 0x1000)], 0x2000);
+        let pe_x64 = synthetic_pe(&[(".rdata", 0x1000, 0x1000, 0x1000, 0x1000)], 0x2000);
+        let mut cat = PeCatalog::default();
+        assert!(cat.insert_bytes("aarch64-windows/foo.dll", &pe_arm));
+        assert!(cat.insert_bytes("x86_64-windows/foo.dll", &pe_x64));
+        assert!(cat.insert_bytes("foo.dll", &pe_arm));
+        assert_eq!(
+            cat.get_for_path("foo.dll", "<sys>/usr/lib/wine/aarch64-windows/foo.dll")
+                .unwrap()
+                .section_for_file_range(0x1000, 0x1000),
+            ".text"
+        );
+        assert_eq!(
+            cat.get_for_path("foo.dll", "<sys>/usr/lib/wine/x86_64-windows/foo.dll")
+                .unwrap()
+                .section_for_file_range(0x1000, 0x1000),
+            ".rdata"
+        );
+
+        // Manifest SHA-256 verification rejects mismatched local PE files.
+        let tmp = std::env::temp_dir().join(format!("tw-pe-verify-{}.dll", std::process::id()));
+        fs::write(&tmp, &pe_arm).unwrap();
+        let good_sha = digest(&pe_arm);
+        let wrong_sha = "0".repeat(64);
+        let mut cat2 = PeCatalog::default();
+        assert!(!cat2.insert_file_verified("hex.dll", &tmp, Some(&wrong_sha)));
+        assert!(cat2.get_for_path("hex.dll", "<drive_c>/hex.dll").is_none());
+        assert!(cat2.insert_file_verified("hex.dll", &tmp, Some(&good_sha)));
+        assert!(cat2.get_for_path("hex.dll", "<drive_c>/hex.dll").is_some());
+        let _ = fs::remove_file(&tmp);
+
+        // Handcrafted inverted Mapping in annotate_pe_sections never panics.
+        let mut snap = Snapshot::default();
+        snap.mappings.push(Mapping {
+            pid: 1,
+            comm: "wine".into(),
+            start: 0x2000,
+            end: 0x1000,
+            offset: 0,
+            perms: "r-xp".into(),
+            path: "[anon:tw-pe:foo.dll]".into(),
+            bucket: "pe_images".into(),
+            pages: PageBreakdown {
+                pss_kib: 4,
+                rss_kib: 4,
+                ..Default::default()
+            },
+            pe_section: None,
+        });
+        snap.annotate_pe_sections(&cat);
+        assert_eq!(snap.mappings[0].pe_section.as_deref(), Some("unknown"));
     }
 }

@@ -457,7 +457,9 @@ fn main() -> Result<()> {
     match cli.command {
         Action::Devices { all, json } => android::devices(all, json),
         Action::Clean { device } => android::clean(&device),
-        Action::Run(r) if r.device.is_some() => experiment::run(None, r, &hex_repo),
+        Action::Run(r) if r.device.is_some() => {
+            experiment::run(None, r, &hex_repo, cli.hex_dll.as_deref())
+        }
         Action::Compare {
             baseline,
             candidate,
@@ -506,7 +508,7 @@ fn main() -> Result<()> {
                     );
                     runner::run(lab, r)
                 }
-                Action::Run(r) => experiment::run(Some(lab), r, &hex_repo),
+                Action::Run(r) => experiment::run(Some(lab), r, &hex_repo, cli.hex_dll.as_deref()),
                 _ => unreachable!(),
             }
         }
