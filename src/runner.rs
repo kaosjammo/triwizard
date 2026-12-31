@@ -259,6 +259,7 @@ struct Lane<'a> {
     e: &'a str,
     sha: Option<&'a str>,
     timeout: u32,
+    hex_env: &'a BTreeMap<String, String>,
 }
 impl Lane<'_> {
     fn drive(&self) -> PathBuf {
@@ -447,13 +448,23 @@ impl Lane<'_> {
             }
             if !self.base.join("busy-network.sav").exists() {
                 for (name, counter) in SETTINGS {
-                    if let Ok(value) = std::env::var(name) {
+                    if !self.hex_env.contains_key(name)
+                        && let Ok(value) = std::env::var(name)
+                    {
                         expected.push((counter, value.parse::<u64>()?));
                         c.env(name, value);
                     }
                 }
                 if let Some(path) = std::env::var_os("HEX_GRIMOIRE") {
                     c.env("HEX_GRIMOIRE", path);
+                }
+            }
+            for (k, v) in self.hex_env {
+                c.env(k, v);
+                if let Some((_, counter)) = SETTINGS.iter().find(|(name, _)| name == &k.as_str())
+                    && let Ok(n) = v.parse::<u64>()
+                {
+                    expected.push((counter, n));
                 }
             }
         }
@@ -583,6 +594,7 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
             == r.engines.len(),
         "duplicate engines"
     );
+    let hex_env = r.parsed_hex_env()?;
     fs::create_dir_all("results")?;
     let mut file =
         fs::File::create_new(format!("results/{}.jsonl", r.label)).context("use a fresh label")?;
@@ -610,6 +622,7 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
                 e,
                 sha: sha.as_deref(),
                 timeout: r.timeout,
+                hex_env: &hex_env,
             };
             lane.init(has("openttd"))?;
             lane.measure(&mut Sample::default(), true, &micro(e)?, "micro")?;
@@ -664,6 +677,11 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
                         unix_s: now(),
                         build: lab.build.clone(),
                         engine: e.clone(),
+                        hex_env: if matches!(e.as_str(), "hex" | "hex-v2") {
+                            hex_env.clone()
+                        } else {
+                            BTreeMap::new()
+                        },
                         dll_sha256: sha.clone(),
                         workload: w.into(),
                         exe_sha256: if w == "micro" {
@@ -693,6 +711,7 @@ pub fn run(lab: Lab, r: Run) -> Result<()> {
                             e,
                             sha: sha.as_deref(),
                             timeout: r.timeout,
+                            hex_env: &hex_env,
                         };
                         for ticks in if w == "micro" {
                             vec![None]
@@ -810,6 +829,7 @@ impl experiment::Backend for Host {
         s: &mut Sample,
         probe: bool,
     ) -> Result<()> {
+        let hex_env = r.parsed_hex_env()?;
         let sha = self.hashes.get(e).map(String::as_str);
         let lane = Lane {
             lab: &self.lab,
@@ -818,6 +838,7 @@ impl experiment::Backend for Host {
             e,
             sha,
             timeout: r.timeout,
+            hex_env: &hex_env,
         };
         if (probe && w == "micro") || cache == "cold" {
             lane.init(

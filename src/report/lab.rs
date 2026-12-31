@@ -314,6 +314,7 @@ fn metric(ts: &[&Trial]) -> Option<f64> {
         valid_trial(t)
             && t.row.exe_sha256 == ts[0].row.exe_sha256
             && t.row.dll_sha256 == ts[0].row.dll_sha256
+            && t.row.hex_env == ts[0].row.hex_env
     }) {
         return None;
     }
@@ -609,6 +610,26 @@ pub fn render(trials: &[Trial]) -> Result<String> {
             esc(&build.compiler)
         )
         .unwrap();
+        let hex_envs: BTreeSet<String> = ts
+            .iter()
+            .filter(|t| !t.row.hex_env.is_empty())
+            .map(|t| {
+                t.row
+                    .hex_env
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        if !hex_envs.is_empty() {
+            write!(
+                out,
+                "<p><b>HEX A/B env</b> · {}</p>",
+                esc(&hex_envs.into_iter().collect::<Vec<_>>().join(" | "))
+            )
+            .unwrap();
+        }
         if mode == "diagnostic-qemu" {
             out.push_str("<strong>QEMU diagnostic only · FEX TSO off · no physical device measurements</strong>");
         }
@@ -1208,5 +1229,118 @@ mod tests {
         assert_eq!(value(&t), None);
         t.row.samples[1].save_sha256 = Some("0".repeat(64));
         assert!(!valid_trial(&t));
+    }
+    #[test]
+    fn forensics_renders_rich_smaps_pe_sections_and_hex_env() {
+        let mut base: Trial = serde_json::from_str(
+            include_str!("../../results/lab-network.jsonl")
+                .lines()
+                .nth(3)
+                .unwrap(),
+        )
+        .unwrap();
+        base.row.build.mode = "native-arm64".into();
+        base.row.build.qemu_sha256 = None;
+        base.row.engine = "hex-v2".into();
+        base.row
+            .hex_env
+            .insert("HEX_INDIRECT_PIC".into(), "0".into());
+        base.row
+            .hex_env
+            .insert("HEX_LOOP_ALIGN".into(), "16".into());
+        let long_ticks = base.row.samples[1].ticks.unwrap();
+        base.baseline = Some(crate::experiment::Baseline {
+            ticks: long_ticks,
+            iterations: 1,
+            min_delta_s: 0.1,
+        });
+        for s in &mut base.row.samples {
+            s.canonical_sha256 = s.save_sha256.clone();
+        }
+        let mut probe_short = base.row.samples[0].clone();
+        probe_short.load_trace_sha256 = Some("a".repeat(64));
+        let mut probe_long = base.row.samples[1].clone();
+        probe_long.load_trace_sha256 = Some("b".repeat(64));
+        base.workload_probes = vec![probe_short, probe_long.clone()];
+
+        let raw_smaps = "\
+TW-SNAPSHOT exit-save
+TW-PID 10 wine<x>
+140000000-140001000 r--p 00000000 00:00 1 /data/local/tmp/triwizard/runs/hex-v2-warm/prefix/drive_c/ttd/openttd.exe
+Size: 4 kB
+Rss: 4 kB
+Pss: 4 kB
+Shared_Clean: 0 kB
+Shared_Dirty: 0 kB
+Private_Clean: 4 kB
+Private_Dirty: 0 kB
+Anonymous: 0 kB
+140001000-140003000 r-xp 00000000 00:00 0 [anon:tw-pe:openttd.exe]
+Size: 8 kB
+Rss: 8 kB
+Pss: 8 kB
+Shared_Clean: 0 kB
+Shared_Dirty: 0 kB
+Private_Clean: 0 kB
+Private_Dirty: 8 kB
+Anonymous: 8 kB
+TW-ROLLUP
+Pss: 12 kB
+Rss: 12 kB
+Shared_Clean: 0 kB
+Shared_Dirty: 0 kB
+Private_Clean: 4 kB
+Private_Dirty: 8 kB
+Anonymous: 8 kB
+TW-END
+";
+        let mut snap = smaps::parse(raw_smaps).unwrap();
+        let mut cat = smaps::PeCatalog::default();
+        // Minimal PE32+ with .text at VA 0x1000..0x3000
+        let mut pe = vec![0u8; 0x400];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        pe[0x94..0x96].copy_from_slice(&0xf0u16.to_le_bytes());
+        pe[0x98..0x9a].copy_from_slice(&0x20bu16.to_le_bytes());
+        pe[0x98 + 56..0x98 + 60].copy_from_slice(&0x4000u32.to_le_bytes());
+        pe[0x98 + 60..0x98 + 64].copy_from_slice(&0x400u32.to_le_bytes());
+        let sec = 0x98 + 0xf0;
+        pe[sec..sec + 5].copy_from_slice(b".text");
+        pe[sec + 8..sec + 12].copy_from_slice(&0x2000u32.to_le_bytes());
+        pe[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        pe[sec + 16..sec + 20].copy_from_slice(&0x2000u32.to_le_bytes());
+        pe[sec + 20..sec + 24].copy_from_slice(&0x1000u32.to_le_bytes());
+        assert!(cat.insert_bytes("openttd.exe", &pe));
+        snap.annotate_pe_sections(&cat);
+
+        let mut fx = serde_json::from_value::<Trial>(serde_json::to_value(&base).unwrap()).unwrap();
+        fx.row.workload = "openttd-forensics".into();
+        fx.row.samples.clear();
+        fx.diagnostic = true;
+        fx.forensics = Some(pmu::Forensics {
+            memory: vec![(probe_long, snap)],
+            ..Default::default()
+        });
+
+        let html = render(&[base, fx]).unwrap();
+        for token in [
+            "HEX A/B env",
+            "HEX_INDIRECT_PIC=0 HEX_LOOP_ALIGN=16",
+            "PSS Clean/Dirty &amp; Shared/Private breakdown",
+            "Per-process reconciled breakdown",
+            "PE-Section PSS breakdown",
+            "Top PE images by PSS",
+            "Top 25 resident mappings by PSS",
+            "wine&lt;x&gt;",
+            "&lt;drive_c&gt;/ttd/openttd.exe",
+            "openttd.exe",
+            ".text",
+            "header",
+        ] {
+            assert!(html.contains(token), "missing token {token}");
+        }
+        assert!(!html.contains("wine<x>"), "unescaped HTML in process name");
     }
 }

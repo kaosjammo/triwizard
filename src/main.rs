@@ -51,6 +51,52 @@ impl Run {
             .map(|e| e.to_possible_value().unwrap().get_name().into())
             .collect()
     }
+
+    fn parsed_hex_env(&self) -> Result<BTreeMap<String, String>> {
+        parse_hex_env(&self.hex_env)
+    }
+}
+
+/// Validate repeatable `--hex-env KEY=VAL` overrides for A/B ablations without shell-injection risk.
+pub(crate) fn parse_hex_env(raw: &[String]) -> Result<BTreeMap<String, String>> {
+    const RESERVED: [&str; 4] = ["HEX_ENGINE", "HEX_PROFILE", "HEX_V2_HOT", "HEX_JIT_MAP"];
+    let mut map = BTreeMap::new();
+    for entry in raw {
+        let Some((k, v)) = entry.split_once('=') else {
+            bail!("invalid --hex-env {entry:?}: expected KEY=VAL");
+        };
+        ensure!(
+            k.starts_with("HEX_")
+                && k.len() >= 5
+                && k.len() <= 64
+                && k.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'),
+            "invalid --hex-env key {k:?}: must match HEX_[A-Z0-9_]+"
+        );
+        ensure!(
+            !RESERVED.contains(&k),
+            "reserved --hex-env key {k:?} is managed by TRIWIZARD"
+        );
+        ensure!(
+            !v.is_empty()
+                && v.len() <= 64
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+            "invalid --hex-env value for {k}: only [A-Za-z0-9._-] allowed"
+        );
+        ensure!(
+            map.insert(k.to_owned(), v.to_owned()).is_none(),
+            "duplicate --hex-env key {k}"
+        );
+    }
+    Ok(map)
+}
+
+pub(crate) fn format_hex_env(map: &BTreeMap<String, String>) -> String {
+    map.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 fn openttd_hash(e: &str) -> &'static str {
     if e == "native" { OTTD_ARM } else { OTTD }
@@ -214,6 +260,9 @@ struct Run {
     ticks_100_only: bool,
     #[arg(long,default_value_t=360,value_parser=clap::value_parser!(u32).range(1..))]
     timeout: u32,
+    /// Extra HEX_* env overrides for A/B ablations (repeatable, e.g. --hex-env HEX_INDIRECT_PIC=0).
+    #[arg(long = "hex-env", value_name = "KEY=VAL")]
+    hex_env: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 struct Build {
@@ -264,6 +313,8 @@ struct Row {
     unix_s: u64,
     build: Build,
     engine: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    hex_env: BTreeMap<String, String>,
     dll_sha256: Option<String>,
     workload: String,
     exe_sha256: String,
@@ -390,17 +441,18 @@ fn main() -> Result<()> {
         .hex_repo
         .or_else(|| std::env::var_os("HEX_ROOT").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("../hex"));
-    if let Action::Run(r) = &cli.command
-        && r.long_baseline()
-    {
-        ensure!(
-            r.device.is_some() && r.suite.len() == 1 && !r.cold_and_warm,
-            "long-baseline and forensics each require a standalone warm Android run"
-        );
-        ensure!(
-            r.min_delta_s.is_finite() && r.min_delta_s > 0.,
-            "invalid --min-delta-s"
-        );
+    if let Action::Run(r) = &cli.command {
+        r.parsed_hex_env()?;
+        if r.long_baseline() {
+            ensure!(
+                r.device.is_some() && r.suite.len() == 1 && !r.cold_and_warm,
+                "long-baseline and forensics each require a standalone warm Android run"
+            );
+            ensure!(
+                r.min_delta_s.is_finite() && r.min_delta_s > 0.,
+                "invalid --min-delta-s"
+            );
+        }
     }
     match cli.command {
         Action::Devices { all, json } => android::devices(all, json),
@@ -457,6 +509,60 @@ fn main() -> Result<()> {
                 Action::Run(r) => experiment::run(Some(lab), r, &hex_repo),
                 _ => unreachable!(),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod hex_env_tests {
+    use super::*;
+
+    #[test]
+    fn hex_env_parses_valid_ab_overrides_and_formats_deterministically() {
+        let Action::Run(r) = Cli::try_parse_from([
+            "tw",
+            "run",
+            "--hex-env",
+            "HEX_LOOP_ALIGN=16",
+            "--hex-env",
+            "HEX_INDIRECT_PIC=0",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        let map = r.parsed_hex_env().unwrap();
+        assert_eq!(map["HEX_INDIRECT_PIC"], "0");
+        assert_eq!(map["HEX_LOOP_ALIGN"], "16");
+        assert_eq!(
+            format_hex_env(&map),
+            "HEX_INDIRECT_PIC=0,HEX_LOOP_ALIGN=16"
+        );
+    }
+
+    #[test]
+    fn hex_env_rejects_shell_injection_reserved_and_duplicates() {
+        let bad_cases = [
+            vec!["HEX_INDIRECT_PIC"],                  // missing =
+            vec!["FOO=1"],                             // non-HEX_ prefix
+            vec!["HEX_=1"],                            // empty suffix
+            vec!["HEX_lower=1"],                       // lowercase key
+            vec!["HEX_ENGINE=stage3a"],                // reserved
+            vec!["HEX_PROFILE=1"],                     // reserved
+            vec!["HEX_V2_HOT=1"],                      // reserved
+            vec!["HEX_JIT_MAP=/tmp/x"],                // reserved
+            vec!["HEX_INDIRECT_PIC="],                 // empty value
+            vec!["HEX_INDIRECT_PIC=0;id"],             // shell separator
+            vec!["HEX_INDIRECT_PIC=$(id)"],            // command substitution
+            vec!["HEX_INDIRECT_PIC=`id`"],             // backtick
+            vec!["HEX_INDIRECT_PIC=0 'x'"],            // spaces/quotes
+            vec!["HEX_INDIRECT_PIC=/etc/passwd"],      // path slash
+            vec!["HEX_INDIRECT_PIC=0", "HEX_INDIRECT_PIC=1"], // duplicate
+        ];
+        for case in bad_cases {
+            let owned: Vec<String> = case.into_iter().map(String::from).collect();
+            assert!(parse_hex_env(&owned).is_err(), "must reject {owned:?}");
         }
     }
 }

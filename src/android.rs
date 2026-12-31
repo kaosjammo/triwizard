@@ -584,11 +584,19 @@ trap - EXIT"
         w: &str,
         s: &mut Sample,
         probe: bool,
+        hex_env: &BTreeMap<String, String>,
     ) -> Result<String> {
         let id = &self.device.serial;
+        let env_prefix = if matches!(e, "hex" | "hex-v2") && !hex_env.is_empty() {
+            format!("TRIWIZARD_HEX_ENV='{}' ", format_hex_env(hex_env))
+        } else {
+            String::new()
+        };
         let raw = shell(
             id,
-            &format!("{GUARD}\ncd triwizard\nsh bin/triwizard-device-run.sh run {request}"),
+            &format!(
+                "{GUARD}\ncd triwizard\n{env_prefix}sh bin/triwizard-device-run.sh run {request}"
+            ),
         )?;
         let (receipt, data) = raw.split_once('\n').context("missing receipt")?;
         let mut fields = receipt.split_whitespace();
@@ -635,8 +643,15 @@ trap - EXIT"
                 "unconfirmed HEX engine"
             );
             if expected == 2 {
+                let diag_nobarrier = if matches!(e, "hex" | "hex-v2")
+                    && let Some(v) = hex_env.get("HEX_V2_DIAG_UNSAFE_NO_BARRIERS")
+                {
+                    v == "1"
+                } else {
+                    e.ends_with("nobarrier")
+                };
                 for (key, enabled) in [
-                    ("diag_no_barriers", e.ends_with("nobarrier")),
+                    ("diag_no_barriers", diag_nobarrier),
                     ("profile", profiling),
                     ("hot", e.ends_with("hot")),
                 ] {
@@ -681,7 +696,15 @@ trap - EXIT"
         }
         Ok(diagnostics.to_owned())
     }
-    fn diagnose(&self, r: &Run, e: &str, n: u64, probe: &pmu::Probe) -> pmu::Forensics {
+    fn diagnose(
+        &self,
+        r: &Run,
+        e: &str,
+        n: u64,
+        probe: &pmu::Probe,
+        repo: &Path,
+    ) -> pmu::Forensics {
+        let hex_env = r.parsed_hex_env().unwrap_or_default();
         let mut f = pmu::Forensics {
             probe: probe.clone(),
             ..Default::default()
@@ -696,7 +719,15 @@ trap - EXIT"
                 ticks: Some(ticks),
                 ..Default::default()
             };
-            let data = self.attempt(&command, &mode, e, "openttd-gameplay", &mut sample, false)?;
+            let data = self.attempt(
+                &command,
+                &mode,
+                e,
+                "openttd-gameplay",
+                &mut sample,
+                false,
+                &hex_env,
+            )?;
             Ok((sample, data))
         };
         let mut error = |pass: &str, err: anyhow::Error| {
@@ -772,12 +803,17 @@ trap - EXIT"
                 Err(err) => error("profile", err),
             }
         }
+        let pe_catalog = smaps::PeCatalog::for_engine(repo, e);
         for ticks in [20, n] {
             eprintln!("{e} · smaps · {ticks} ticks");
             match self
                 .cooldown(r)
                 .and_then(|_| launch("smaps", ticks, ""))
-                .and_then(|(s, raw)| Ok((s, smaps::parse(&raw)?)))
+                .and_then(|(s, raw)| {
+                    let mut snap = smaps::parse(&raw)?;
+                    snap.annotate_pe_sections(&pe_catalog);
+                    Ok((s, snap))
+                })
             {
                 Ok(m) => f.memory.push(m),
                 Err(err) => error(&format!("smaps {ticks}"), err),
@@ -857,6 +893,7 @@ impl Backend for Android {
         } else {
             vec![self.mode(e)]
         };
+        let hex_env = r.parsed_hex_env()?;
         for mode in modes {
             let cmd = format!(
                 "{e} {cache} {mode} {action} {} {} {}",
@@ -865,7 +902,7 @@ impl Backend for Android {
                 u8::from(probe)
             );
             self.modes.borrow_mut().insert(e.into(), mode.clone());
-            match self.attempt(&cmd, &mode, e, w, s, probe) {
+            match self.attempt(&cmd, &mode, e, w, s, probe, &hex_env) {
                 Err(err)
                     if initial
                         && !r.android_direct_only
@@ -929,7 +966,7 @@ fn on_device(d: Device, r: &Run, file: &Mutex<fs::File>, repo: &Path) -> Result<
             for mut t in last {
                 let n = t.baseline.as_ref().context("missing baseline")?.ticks;
                 t.row.unix_s = runner::now();
-                t.forensics = Some(b.diagnose(r, &t.row.engine, n, &probe));
+                t.forensics = Some(b.diagnose(r, &t.row.engine, n, &probe, repo));
                 t.diagnostic = true;
                 t.row.workload = "openttd-forensics".into();
                 t.row.samples.clear();

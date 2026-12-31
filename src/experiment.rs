@@ -86,6 +86,7 @@ pub fn run(lab: Option<Lab>, r: Run, repo: &Path) -> Result<()> {
         r.cooldown_temp_c.is_finite() && !r.ticks_100_only,
         "invalid controls"
     );
+    r.parsed_hex_env()?;
     ensure!(
         r.engines
             .iter()
@@ -172,6 +173,7 @@ pub fn schedule(
     file: &Mutex<fs::File>,
     repo: &Path,
 ) -> Result<Vec<Trial>> {
+    let hex_env = r.parsed_hex_env()?;
     let mut probes = BTreeMap::new();
     for e in &engines {
         let mut p = Sample::default();
@@ -252,6 +254,11 @@ pub fn schedule(
                             unix_s: runner::now(),
                             build: b.build().clone(),
                             engine: e.clone(),
+                            hex_env: if matches!(e.as_str(), "hex" | "hex-v2") {
+                                hex_env.clone()
+                            } else {
+                                BTreeMap::new()
+                            },
                             dll_sha256: b.hash(e),
                             workload: w.into(),
                             exe_sha256: b.hash(workload_file(e, w)).unwrap_or_default(),

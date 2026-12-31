@@ -105,9 +105,9 @@ capture_tree() {
         # Direct Wine uses ld-linux as its ELF interpreter and sometimes comm.
         if grep -qE '/wineserver( |$)' "$dir/maps"; then comm=wineserver; fi
         echo "TW-PID $child $comm"
-        awk '/^[[:xdigit:]]+-[[:xdigit:]]+ |^(Pss|Rss):/' "$dir/smaps" || return 1
+        awk '/^[[:xdigit:]]+-[[:xdigit:]]+ |^(Size|Rss|Pss|Shared_Clean|Shared_Dirty|Private_Clean|Private_Dirty|Anonymous):/' "$dir/smaps" || return 1
         echo TW-ROLLUP
-        grep -E '^(Pss|Rss):' "$dir/smaps_rollup" || return 1
+        grep -E '^(Rss|Pss|Shared_Clean|Shared_Dirty|Private_Clean|Private_Dirty|Anonymous):' "$dir/smaps_rollup" || return 1
         echo TW-END
     done
     [ "$pids" = "$(descendants "$pid" | sort -n)" ] && [ ! -s "$lane/receipt" ]
@@ -151,7 +151,34 @@ unset HODLL64 TW_SNAPSHOT TW_RECORD
 suffix=
 game=ttd/openttd.exe
 unset HEX_ENGINE HEX_PROFILE HEX_V2_HOT HEX_V2_DIAG_UNSAFE_NO_BARRIERS HEX_JIT_MAP
+unset HEX_INDIRECT_PIC HEX_LOOP_ALIGN HEX_CACHE HEX_CODE_CACHE_MB HEX_CRT_INTRINSICS
+unset HEX_SINGLE_THREAD HEX_STRICT_TSO HEX_STRICT_NAN HEX_V2_CHAIN HEX_V2_INLINE_IBC HEX_V2_DEADFLAGS HEX_V2_TRACE
 unset FEX_TSOENABLED FEX_VECTORTSOENABLED FEX_MEMCPYSETTSOENABLED
+apply_hex_env() {
+    [ -n "${TRIWIZARD_HEX_ENV:-}" ] || return 0
+    old_ifs=$IFS
+    set -f
+    IFS=,
+    for kv in $TRIWIZARD_HEX_ENV; do
+        IFS=$old_ifs
+        case "$kv" in
+            HEX_*=*)
+                k=${kv%%=*}
+                v=${kv#*=}
+                case "$k" in
+                    HEX_ENGINE|HEX_PROFILE|HEX_V2_HOT|HEX_JIT_MAP) set +f; exit 64 ;;
+                    *[!A-Z0-9_]*) set +f; exit 64 ;;
+                esac
+                case "$v" in
+                    ""|*[!A-Za-z0-9._-]*) set +f; exit 64 ;;
+                esac
+                export "$k=$v" ;;
+            *) set +f; exit 64 ;;
+        esac
+    done
+    IFS=$old_ifs
+    set +f
+}
 case "$cache" in cold|warm) ;; *) exit 64 ;; esac
 case "$engine" in
     native) suffix=-arm64; game=openttd-arm64/openttd.exe ;;
@@ -161,6 +188,7 @@ case "$engine" in
         dll=hex.dll; source=hex.dll
         export HEX_ENGINE=v2 HEX_V2_DIAG_UNSAFE_NO_BARRIERS=0
         case "$engine" in
+            hex|hex-v2) apply_hex_env ;;
             hex-v2-diag-nobarrier) export HEX_V2_DIAG_UNSAFE_NO_BARRIERS=1 ;;
             hex-v2-profile) export HEX_PROFILE=1 ;;
             hex-v2-hot) export HEX_V2_HOT=1 ;;
@@ -172,6 +200,7 @@ case "$engine" in
     box64ec) dll=box64ec.dll; source=libarm64ecbox64.dll ;;
     *) exit 64 ;;
 esac
+unset TRIWIZARD_HEX_ENV
 lane=$root/runs/$engine-$cache
 drive=$lane/prefix/drive_c
 if [ "$engine" != native ]; then

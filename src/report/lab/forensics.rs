@@ -714,4 +714,226 @@ fn memory(out: &mut String, rows: &[(&str, u64, &smaps::Snapshot)]) {
         out.push_str("</ol>");
     }
     out.push_str("</details>");
+
+    let kib_mib = |kib: u64| format!("{:.2}", kib as f64 / 1024.);
+    let rich_rows: Vec<_> = rows
+        .iter()
+        .filter(|(_, _, s)| !s.total_pages.is_zero() || !s.mappings.is_empty())
+        .copied()
+        .collect();
+    if !rich_rows.is_empty() {
+        out.push_str("<h3>PSS Clean/Dirty &amp; Shared/Private breakdown</h3><p>Exact per-mapping smaps sums across all participating processes (in MiB), reconciled against both per-process totals and kernel smaps_rollup so cross-process shifts cannot masquerade as reclaimed memory.</p>");
+        table(
+            out,
+            &[
+                "Ticks",
+                "PIDs",
+                "VMAs",
+                "Total PSS",
+                "Total RSS",
+                "Shared Clean",
+                "Shared Dirty",
+                "Private Clean",
+                "Private Dirty",
+                "Anonymous",
+                "Reconciled",
+            ],
+        );
+        for (e, n, s) in &rich_rows {
+            let p = s.total_pages;
+            let vmas: usize = s.processes.iter().map(|pr| pr.vma_count).sum();
+            write!(
+                out,
+                "<tr><td>{}</td><td>{n}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                name(e),
+                s.pids.len(),
+                vmas.max(s.mappings.len()),
+                kib_mib(p.pss_kib),
+                kib_mib(p.rss_kib),
+                kib_mib(p.shared_clean_kib),
+                kib_mib(p.shared_dirty_kib),
+                kib_mib(p.private_clean_kib),
+                kib_mib(p.private_dirty_kib),
+                kib_mib(p.anonymous_kib),
+                if s.fully_reconciled() {
+                    "<b>PASS</b>"
+                } else {
+                    "<strong>CHECK</strong>"
+                }
+            )
+            .unwrap();
+        }
+        out.push_str(END);
+
+        out.push_str("<details><summary>Per-process reconciled breakdown (all participating processes)</summary>");
+        for (e, n, s) in &rich_rows {
+            if s.processes.is_empty() {
+                continue;
+            }
+            write!(out, "<h4>{} · {n} ticks</h4>", name(e)).unwrap();
+            out.push_str("<div class='scroll'><table><thead><tr><th>PID</th><th>Process</th><th>VMAs</th><th>PSS MiB</th><th>Rollup PSS</th><th>RSS MiB</th><th>Shared Clean</th><th>Shared Dirty</th><th>Private Clean</th><th>Private Dirty</th><th>Anonymous</th><th>Check</th></tr></thead><tbody>");
+            for pr in &s.processes {
+                write!(
+                    out,
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    pr.pid,
+                    esc(&pr.comm),
+                    pr.vma_count,
+                    kib_mib(pr.total.pss_kib),
+                    kib_mib(pr.rollup.pss_kib),
+                    kib_mib(pr.total.rss_kib),
+                    kib_mib(pr.total.shared_clean_kib),
+                    kib_mib(pr.total.shared_dirty_kib),
+                    kib_mib(pr.total.private_clean_kib),
+                    kib_mib(pr.total.private_dirty_kib),
+                    kib_mib(pr.total.anonymous_kib),
+                    if pr.reconciled() { "<b>PASS</b>" } else { "<strong>CHECK</strong>" },
+                )
+                .unwrap();
+            }
+            out.push_str(END);
+        }
+        out.push_str("</details>");
+
+        out.push_str("<details><summary>Per-bucket Clean/Dirty &amp; Shared/Private breakdown</summary>");
+        for (e, n, s) in &rich_rows {
+            if s.bucket_pages.is_empty() {
+                continue;
+            }
+            write!(out, "<h4>{} · {n} ticks</h4>", name(e)).unwrap();
+            out.push_str("<div class='scroll'><table><thead><tr><th>Bucket</th><th>PSS MiB</th><th>RSS MiB</th><th>Shared Clean</th><th>Shared Dirty</th><th>Private Clean</th><th>Private Dirty</th><th>Anonymous</th></tr></thead><tbody>");
+            for key in smaps::BUCKETS {
+                let p = s.bucket_pages.get(key).copied().unwrap_or_default();
+                if p.is_zero() {
+                    continue;
+                }
+                write!(
+                    out,
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    esc(key),
+                    kib_mib(p.pss_kib),
+                    kib_mib(p.rss_kib),
+                    kib_mib(p.shared_clean_kib),
+                    kib_mib(p.shared_dirty_kib),
+                    kib_mib(p.private_clean_kib),
+                    kib_mib(p.private_dirty_kib),
+                    kib_mib(p.anonymous_kib),
+                )
+                .unwrap();
+            }
+            out.push_str(END);
+        }
+        out.push_str("</details>");
+
+        let pe_rows: Vec<_> = rich_rows
+            .iter()
+            .filter_map(|&(e, n, s)| s.pe_sections.as_ref().map(|pe| (e, n, pe)))
+            .collect();
+        if !pe_rows.is_empty() {
+            const PE_COLS: [&str; 9] = [
+                ".text", ".rdata", ".data", ".pdata", ".rsrc", ".reloc", "header", "mixed",
+                "unknown",
+            ];
+            out.push_str("<h3>PE-Section PSS breakdown</h3><p>Offline PE/COFF section join over resident PE/DLL/EXE mappings (PSS in MiB). Pages spanning multiple sections are preserved explicitly as <code>mixed</code>; unresolved images or unmatched offsets stay <code>unknown</code>.</p>");
+            let mut cols = vec!["Ticks", "Resolved PE images", "PE Total PSS", "PE Private Dirty", "PE Shared Clean"];
+            cols.extend(PE_COLS);
+            cols.push("other sections");
+            table(out, &cols);
+            for (e, n, pe) in &pe_rows {
+                let mut total = smaps::PageBreakdown::default();
+                let mut other_pss = 0u64;
+                for (sec, &b) in &pe.by_section {
+                    total += b;
+                    if !PE_COLS.contains(&sec.as_str()) {
+                        other_pss += b.pss_kib;
+                    }
+                }
+                write!(
+                    out,
+                    "<tr><td>{}</td><td>{n}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>",
+                    name(e),
+                    pe.resolved_images,
+                    kib_mib(total.pss_kib),
+                    kib_mib(total.private_dirty_kib),
+                    kib_mib(total.shared_clean_kib),
+                )
+                .unwrap();
+                for col in PE_COLS {
+                    let pss = pe.by_section.get(col).map_or(0, |b| b.pss_kib);
+                    write!(out, "<td>{}</td>", kib_mib(pss)).unwrap();
+                }
+                write!(out, "<td>{}</td></tr>", kib_mib(other_pss)).unwrap();
+            }
+            out.push_str(END);
+
+            out.push_str("<details><summary>Top PE images by PSS (per-section breakdown)</summary>");
+            for (e, n, pe) in &pe_rows {
+                write!(out, "<h4>{} · {n} ticks</h4>", name(e)).unwrap();
+                let mut images: Vec<_> = pe
+                    .by_image
+                    .iter()
+                    .map(|(img, secs)| {
+                        let tot: u64 = secs.values().map(|b| b.pss_kib).sum();
+                        (img, secs, tot)
+                    })
+                    .collect();
+                images.sort_by_key(|v| std::cmp::Reverse(v.2));
+                images.truncate(20);
+                out.push_str("<div class='scroll'><table><thead><tr><th>PE Image</th><th>Section</th><th>PSS MiB</th><th>RSS MiB</th><th>Shared Clean</th><th>Private Clean</th><th>Private Dirty</th></tr></thead><tbody>");
+                for (img, secs, _) in images {
+                    let mut ordered: Vec<_> = secs.iter().collect();
+                    ordered.sort_by_key(|(_, b)| std::cmp::Reverse(b.pss_kib));
+                    for (sec, b) in ordered {
+                        write!(
+                            out,
+                            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                            esc(img),
+                            esc(sec),
+                            kib_mib(b.pss_kib),
+                            kib_mib(b.rss_kib),
+                            kib_mib(b.shared_clean_kib),
+                            kib_mib(b.private_clean_kib),
+                            kib_mib(b.private_dirty_kib),
+                        )
+                        .unwrap();
+                    }
+                }
+                out.push_str(END);
+            }
+            out.push_str("</details>");
+        }
+
+        out.push_str("<details><summary>Top 25 resident mappings by PSS per snapshot</summary>");
+        for (e, n, s) in &rich_rows {
+            if s.mappings.is_empty() {
+                continue;
+            }
+            write!(out, "<h4>{} · {n} ticks</h4>", name(e)).unwrap();
+            let mut top: Vec<_> = s.mappings.iter().collect();
+            top.sort_by_key(|m| std::cmp::Reverse(m.pages.pss_kib));
+            top.truncate(25);
+            out.push_str("<div class='scroll'><table><thead><tr><th>PID</th><th>Process</th><th>Bucket</th><th>PE Section</th><th>Perms</th><th>Offset</th><th>Size MiB</th><th>PSS MiB</th><th>RSS MiB</th><th>Shared Clean</th><th>Private Dirty</th><th>Path</th></tr></thead><tbody>");
+            for m in top {
+                write!(
+                    out,
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>0x{:x}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    m.pid,
+                    esc(&m.comm),
+                    esc(&m.bucket),
+                    m.pe_section.as_deref().map(esc).unwrap_or_else(|| "—".into()),
+                    esc(&m.perms),
+                    m.offset,
+                    kib_mib(m.pages.size_kib),
+                    kib_mib(m.pages.pss_kib),
+                    kib_mib(m.pages.rss_kib),
+                    kib_mib(m.pages.shared_clean_kib),
+                    kib_mib(m.pages.private_dirty_kib),
+                    esc(&m.path),
+                )
+                .unwrap();
+            }
+            out.push_str(END);
+        }
+        out.push_str("</details>");
+    }
 }

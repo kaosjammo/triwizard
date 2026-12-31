@@ -589,6 +589,7 @@ mod tests {
                 config_sha256: "b".repeat(64),
             },
             engine: e.into(),
+            hex_env: BTreeMap::new(),
             dll_sha256: Some(if e == "fex" {
                 FEX.into()
             } else {
