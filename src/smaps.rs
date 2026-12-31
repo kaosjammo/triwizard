@@ -263,7 +263,10 @@ fn redact_home_segments(s: &str) -> String {
     let mut cur = s.to_owned();
     for marker in ["/home/", "/Users/"] {
         while let Some(idx) = cur.find(marker) {
-            let after = idx + marker.len();
+            let mut after = idx + marker.len();
+            while after < cur.len() && cur.as_bytes()[after] == b'/' {
+                after += 1;
+            }
             let user_end = cur[after..]
                 .find(['/', ' ', '\t', ']'])
                 .map_or(cur.len(), |o| after + o);
@@ -285,7 +288,11 @@ fn redact_wine_user_dir(s: &str) -> String {
     let lower = s.to_ascii_lowercase();
     for needle in ["drive_c/users/", "<drive_c>/users/"] {
         if let Some(idx) = lower.find(needle) {
-            let start = idx + needle.len();
+            let marker_end = idx + needle.len();
+            let mut start = marker_end;
+            while start < s.len() && s.as_bytes()[start] == b'/' {
+                start += 1;
+            }
             let end = s[start..]
                 .find(['/', ' ', '\t', ']'])
                 .map_or(s.len(), |o| start + o);
@@ -297,7 +304,7 @@ fn redact_wine_user_dir(s: &str) -> String {
                 )
             {
                 let mut out = String::with_capacity(s.len());
-                out.push_str(&s[..start]);
+                out.push_str(&s[..marker_end]);
                 out.push_str("<user>");
                 out.push_str(&s[end..]);
                 return out;
@@ -319,7 +326,7 @@ pub fn sanitize_path(raw: &str) -> String {
         None => (trimmed, false),
     };
     let mut out = if core.starts_with('[') && core.ends_with(']') {
-        if core.contains("/home/") || core.contains("/Users/") {
+        if redact_home_segments(core) != core || redact_wine_user_dir(core) != core {
             "[anon:redacted]".to_owned()
         } else {
             core.to_owned()
@@ -870,15 +877,11 @@ impl PeCatalog {
     pub fn get_for_path(&self, name: &str, vma_path: &str) -> Option<&PeLayout> {
         let lower_name = name.to_ascii_lowercase();
         let lower_path = vma_path.to_ascii_lowercase();
-        if lower_path.contains("/x86_64-windows/")
-            && let Some(l) = self.layouts.get(&format!("x86_64-windows/{lower_name}"))
-        {
-            return Some(l);
+        if lower_path.contains("/x86_64-windows/") {
+            return self.layouts.get(&format!("x86_64-windows/{lower_name}"));
         }
-        if lower_path.contains("/aarch64-windows/")
-            && let Some(l) = self.layouts.get(&format!("aarch64-windows/{lower_name}"))
-        {
-            return Some(l);
+        if lower_path.contains("/aarch64-windows/") {
+            return self.layouts.get(&format!("aarch64-windows/{lower_name}"));
         }
         self.layouts.get(&lower_name)
     }
@@ -1243,6 +1246,20 @@ TW-END
             "[anon:tw-pe:openttd.exe]"
         );
         assert_eq!(sanitize_path("[anon:/home/alice/foo]"), "[anon:redacted]");
+        assert_eq!(sanitize_path("/home//alice"), "<host>");
+        assert_eq!(sanitize_path("/Users//bob"), "<host>");
+        assert_eq!(sanitize_path("/var/home//alice/foo"), "/var<host>/foo");
+        assert_eq!(sanitize_path("/memfd:/home//alice/foo"), "/memfd:<host>/foo");
+        assert_eq!(
+            sanitize_path(
+                "/data/local/tmp/triwizard/runs/x/prefix/drive_c/users//alice/AppData/x.dll"
+            ),
+            "<drive_c>/users/<user>/AppData/x.dll"
+        );
+        assert_eq!(
+            sanitize_path("[anon:drive_c/users/alice/foo]"),
+            "[anon:redacted]"
+        );
     }
 
     #[test]
@@ -1366,6 +1383,15 @@ TW-END
                 .unwrap()
                 .section_for_file_range(0x1000, 0x1000),
             ".rdata"
+        );
+        // Arch-specific path MUST NOT fall back to opposite arch's unqualified entry when missing.
+        let mut cat_arm_only = PeCatalog::default();
+        assert!(cat_arm_only.insert_bytes("aarch64-windows/foo.dll", &pe_arm));
+        assert!(cat_arm_only.insert_bytes("foo.dll", &pe_arm));
+        assert!(
+            cat_arm_only
+                .get_for_path("foo.dll", "<sys>/usr/lib/wine/x86_64-windows/foo.dll")
+                .is_none()
         );
 
         // Manifest SHA-256 verification rejects mismatched local PE files.
