@@ -53,6 +53,7 @@ typedef uint64_t VkImageView;
 #define VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO 39
 #define VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO 40
 #define VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO 42
+#define VK_STRUCTURE_TYPE_MEMORY_BARRIER 46
 
 #define VK_QUEUE_COMPUTE_BIT 0x00000002u
 #define VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT 0x00000002u
@@ -62,6 +63,9 @@ typedef uint64_t VkImageView;
 #define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 7
 #define VK_SHADER_STAGE_COMPUTE_BIT 0x00000020u
 #define VK_PIPELINE_BIND_POINT_COMPUTE 1
+#define VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT 0x00000800u
+#define VK_ACCESS_SHADER_READ_BIT 0x00000020u
+#define VK_ACCESS_SHADER_WRITE_BIT 0x00000040u
 #define VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT 0x00000002u
 #define VK_COMMAND_BUFFER_LEVEL_PRIMARY 0
 #define VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT 0x00000001u
@@ -101,9 +105,18 @@ typedef struct {
     uint32_t deviceType;
     char deviceName[256];
     uint8_t pipelineCacheUUID[16];
-    uint8_t limits[504];
-    uint8_t sparseProperties[20];
+    // VkPhysicalDeviceLimits is 8-byte aligned (starts at offset 296) and 504 bytes long.
+    uint64_t limits[63];
+    uint32_t sparseProperties[5];
 } VkPhysicalDeviceProperties;
+_Static_assert(sizeof(VkPhysicalDeviceProperties) == 824, "VkPhysicalDeviceProperties ABI size");
+
+typedef struct {
+    uint32_t sType;
+    const void *pNext;
+    VkFlags srcAccessMask;
+    VkFlags dstAccessMask;
+} VkMemoryBarrier;
 
 typedef struct {
     VkFlags linearTilingFeatures;
@@ -364,6 +377,9 @@ typedef void (WINAPI *PFN_vkCmdBindPipeline)(VkCommandBuffer, uint32_t, VkPipeli
 typedef void (WINAPI *PFN_vkCmdBindDescriptorSets)(VkCommandBuffer, uint32_t, VkPipelineLayout, uint32_t, uint32_t, const VkDescriptorSet *, uint32_t, const uint32_t *);
 typedef void (WINAPI *PFN_vkCmdPushConstants)(VkCommandBuffer, VkPipelineLayout, VkFlags, uint32_t, uint32_t, const void *);
 typedef void (WINAPI *PFN_vkCmdDispatch)(VkCommandBuffer, uint32_t, uint32_t, uint32_t);
+typedef void (WINAPI *PFN_vkCmdPipelineBarrier)(
+    VkCommandBuffer, VkFlags, VkFlags, VkFlags,
+    uint32_t, const VkMemoryBarrier *, uint32_t, const void *, uint32_t, const void *);
 typedef VkResult (WINAPI *PFN_vkCreateFence)(VkDevice, const VkFenceCreateInfo *, const void *, VkFence *);
 typedef void (WINAPI *PFN_vkDestroyFence)(VkDevice, VkFence, const void *);
 typedef VkResult (WINAPI *PFN_vkResetFences)(VkDevice, uint32_t, const VkFence *);
@@ -582,6 +598,7 @@ int main(int argc, char **argv) {
     LOAD_VK(vkCmdBindDescriptorSets);
     LOAD_VK(vkCmdPushConstants);
     LOAD_VK(vkCmdDispatch);
+    LOAD_VK(vkCmdPipelineBarrier);
     LOAD_VK(vkCreateFence);
     LOAD_VK(vkDestroyFence);
     LOAD_VK(vkResetFences);
@@ -706,12 +723,29 @@ int main(int argc, char **argv) {
 
     VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, mem_idx};
     VkDeviceMemory mem = VK_NULL_HANDLE;
-    p_vkAllocateMemory(dev, &mai, NULL, &mem);
-    p_vkBindBufferMemory(dev, buf, mem, 0);
+    res = p_vkAllocateMemory(dev, &mai, NULL, &mem);
+    if (res == VK_SUCCESS) res = p_vkBindBufferMemory(dev, buf, mem, 0);
+    if (res != VK_SUCCESS) {
+        printf("VK_COMPUTE status=BIND_MEMORY_FAIL res=%d\n", (int)res);
+        if (mem) p_vkFreeMemory(dev, mem, NULL);
+        p_vkDestroyBuffer(dev, buf, NULL);
+        p_vkDestroyDevice(dev, NULL);
+        p_vkDestroyInstance(inst, NULL);
+        return 3;
+    }
 
     uint32_t *cpu_ref = (uint32_t *)malloc(sizeof(uint32_t) * elem_count);
     uint32_t *mapped = NULL;
-    p_vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, (void **)&mapped);
+    res = p_vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, (void **)&mapped);
+    if (res != VK_SUCCESS || !mapped || !cpu_ref) {
+        printf("VK_COMPUTE status=MAP_INIT_FAIL res=%d\n", (int)res);
+        free(cpu_ref);
+        p_vkFreeMemory(dev, mem, NULL);
+        p_vkDestroyBuffer(dev, buf, NULL);
+        p_vkDestroyDevice(dev, NULL);
+        p_vkDestroyInstance(inst, NULL);
+        return 3;
+    }
     for (uint32_t i = 0; i < elem_count; i++) {
         uint32_t v = (i * 0x9e3779b1u) ^ 0xdeadbeefu;
         mapped[i] = v;
@@ -728,12 +762,12 @@ int main(int argc, char **argv) {
     VkDescriptorSetLayoutBinding dslb = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo dslci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 1, &dslb};
     VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
-    p_vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl);
+    if (res == VK_SUCCESS) res = p_vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl);
 
     VkPushConstantRange pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
     VkPipelineLayoutCreateInfo plci = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &dsl, 1, &pcr};
     VkPipelineLayout pl = VK_NULL_HANDLE;
-    p_vkCreatePipelineLayout(dev, &plci, NULL, &pl);
+    if (res == VK_SUCCESS) res = p_vkCreatePipelineLayout(dev, &plci, NULL, &pl);
 
     LARGE_INTEGER pt0, pt1;
     QueryPerformanceCounter(&pt0);
@@ -746,7 +780,9 @@ int main(int argc, char **argv) {
     cpci.stage.pName = "main";
     cpci.layout = pl;
     VkPipeline pipe = VK_NULL_HANDLE;
-    res = p_vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe);
+    if (res == VK_SUCCESS) {
+        res = p_vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipe);
+    }
     QueryPerformanceCounter(&pt1);
     double pipe_ms = (double)(pt1.QuadPart - pt0.QuadPart) * 1000.0 / (double)freq.QuadPart;
 
@@ -761,11 +797,11 @@ int main(int argc, char **argv) {
     VkDescriptorPoolSize dps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
     VkDescriptorPoolCreateInfo dpci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 1, 1, &dps};
     VkDescriptorPool dpool = VK_NULL_HANDLE;
-    p_vkCreateDescriptorPool(dev, &dpci, NULL, &dpool);
+    res = p_vkCreateDescriptorPool(dev, &dpci, NULL, &dpool);
 
     VkDescriptorSetAllocateInfo dsai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, dpool, 1, &dsl};
     VkDescriptorSet dset = VK_NULL_HANDLE;
-    p_vkAllocateDescriptorSets(dev, &dsai, &dset);
+    if (res == VK_SUCCESS) res = p_vkAllocateDescriptorSets(dev, &dsai, &dset);
 
     VkDescriptorBufferInfo dbi = {buf, 0, buf_bytes};
     VkWriteDescriptorSet wds;
@@ -776,59 +812,106 @@ int main(int argc, char **argv) {
     wds.descriptorCount = 1;
     wds.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     wds.pBufferInfo = &dbi;
-    p_vkUpdateDescriptorSets(dev, 1, &wds, 0, NULL);
+    if (res == VK_SUCCESS) p_vkUpdateDescriptorSets(dev, 1, &wds, 0, NULL);
 
     VkCommandPoolCreateInfo cmdpci = {
         VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, comp_qf
     };
     VkCommandPool cpool = VK_NULL_HANDLE;
-    p_vkCreateCommandPool(dev, &cmdpci, NULL, &cpool);
+    if (res == VK_SUCCESS) res = p_vkCreateCommandPool(dev, &cmdpci, NULL, &cpool);
 
     VkCommandBufferAllocateInfo cbai = {
         VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, cpool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1
     };
     VkCommandBuffer cmd = NULL;
-    p_vkAllocateCommandBuffers(dev, &cbai, &cmd);
+    if (res == VK_SUCCESS) res = p_vkAllocateCommandBuffers(dev, &cbai, &cmd);
 
     VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0};
     VkFence fence = VK_NULL_HANDLE;
-    p_vkCreateFence(dev, &fci, NULL, &fence);
+    if (res == VK_SUCCESS) res = p_vkCreateFence(dev, &fci, NULL, &fence);
 
-    double *frame_ms = (double *)malloc(sizeof(double) * (size_t)frames);
+    if (res != VK_SUCCESS || !cmd || !fence || !p_vkCmdPipelineBarrier) {
+        printf("VK_COMPUTE status=CMD_SETUP_FAIL res=%d\n", (int)res);
+        free(cpu_ref);
+        p_vkDestroyDevice(dev, NULL);
+        p_vkDestroyInstance(inst, NULL);
+        return 4;
+    }
+
+    VkMemoryBarrier dispatch_barrier;
+    memset(&dispatch_barrier, 0, sizeof(dispatch_barrier));
+    dispatch_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    dispatch_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    dispatch_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+
+    double *frame_ms = (double *)calloc((size_t)frames, sizeof(double));
     uint32_t groups = (elem_count + 63u) / 64u;
     for (int f = 0; f < frames; f++) {
         LARGE_INTEGER ft0, ft1;
         QueryPerformanceCounter(&ft0);
-        p_vkResetCommandBuffer(cmd, 0);
+        res = p_vkResetCommandBuffer(cmd, 0);
         VkCommandBufferBeginInfo bi = {
             VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL
         };
-        p_vkBeginCommandBuffer(cmd, &bi);
-        p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
-        p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &dset, 0, NULL);
-        for (int d = 0; d < dispatches_per_frame; d++) {
-            uint32_t pc[2] = {(uint32_t)(f * 1009 + d * 37 + 1), elem_count};
-            p_vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
-            p_vkCmdDispatch(cmd, groups, 1, 1);
-            for (uint32_t idx = 0; idx < elem_count; idx++) {
-                cpu_ref[idx] = cpu_step(cpu_ref[idx], pc[0], idx);
+        if (res == VK_SUCCESS) res = p_vkBeginCommandBuffer(cmd, &bi);
+        if (res == VK_SUCCESS) {
+            p_vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+            p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &dset, 0, NULL);
+            for (int d = 0; d < dispatches_per_frame; d++) {
+                uint32_t pc[2] = {(uint32_t)(f * 1009 + d * 37 + 1), elem_count};
+                p_vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+                p_vkCmdDispatch(cmd, groups, 1, 1);
+                if (d + 1 < dispatches_per_frame) {
+                    p_vkCmdPipelineBarrier(
+                        cmd,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        0, 1, &dispatch_barrier, 0, NULL, 0, NULL);
+                }
             }
+            res = p_vkEndCommandBuffer(cmd);
         }
-        p_vkEndCommandBuffer(cmd);
 
-        p_vkResetFences(dev, 1, &fence);
+        if (res == VK_SUCCESS) res = p_vkResetFences(dev, 1, &fence);
         VkSubmitInfo si;
         memset(&si, 0, sizeof(si));
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
-        p_vkQueueSubmit(queue, 1, &si, fence);
-        p_vkWaitForFences(dev, 1, &fence, 1, 10000000000ULL);
+        if (res == VK_SUCCESS) res = p_vkQueueSubmit(queue, 1, &si, fence);
+        if (res == VK_SUCCESS) res = p_vkWaitForFences(dev, 1, &fence, 1, 10000000000ULL);
         QueryPerformanceCounter(&ft1);
+        if (res != VK_SUCCESS) {
+            printf("VK_COMPUTE status=SUBMIT_OR_WAIT_FAIL frame=%d res=%d\n", f, (int)res);
+            free(frame_ms);
+            free(cpu_ref);
+            p_vkDestroyDevice(dev, NULL);
+            p_vkDestroyInstance(inst, NULL);
+            return 5;
+        }
         frame_ms[f] = (double)(ft1.QuadPart - ft0.QuadPart) * 1000.0 / (double)freq.QuadPart;
     }
 
-    p_vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, (void **)&mapped);
+    // Compute CPU reference outside GPU frame timing so VK_COMPUTE measures GPU + recording only.
+    for (int f = 0; f < frames; f++) {
+        for (int d = 0; d < dispatches_per_frame; d++) {
+            uint32_t seed = (uint32_t)(f * 1009 + d * 37 + 1);
+            for (uint32_t idx = 0; idx < elem_count; idx++) {
+                cpu_ref[idx] = cpu_step(cpu_ref[idx], seed, idx);
+            }
+        }
+    }
+
+    mapped = NULL;
+    res = p_vkMapMemory(dev, mem, 0, VK_WHOLE_SIZE, 0, (void **)&mapped);
+    if (res != VK_SUCCESS || !mapped) {
+        printf("VK_COMPUTE status=MAP_READBACK_FAIL res=%d\n", (int)res);
+        free(frame_ms);
+        free(cpu_ref);
+        p_vkDestroyDevice(dev, NULL);
+        p_vkDestroyInstance(inst, NULL);
+        return 5;
+    }
     uint64_t gpu_crc = 0x1122334455667788ULL;
     uint64_t ref_crc = 0x1122334455667788ULL;
     uint32_t mismatches = 0;

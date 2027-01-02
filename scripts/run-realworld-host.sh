@@ -52,7 +52,14 @@ MINGW_BIN="$TOOLCHAIN/llvm-mingw/bin" "$ROOT/scripts/build-realworld-3d.sh" "$BI
 
 mkdir -p "$OUT_DIR"
 WORK_PFX="$(mktemp -d "${TMPDIR:-/tmp}/tw-realworld-host.XXXXXX")"
-trap 'rm -rf "$WORK_PFX"' EXIT
+cleanup_prefixes() {
+    for p in "$WORK_PFX/hex" "$WORK_PFX/hex-dxvk" "$WORK_PFX/native" "$WORK_PFX/fex"; do
+        [ -d "$p" ] && WINEPREFIX="$p" WINEDLLPATH="$ARM64_SYSROOT/usr/lib/wine" \
+            "$QEMU" -L "$ARM64_SYSROOT" "$WS" -k >/dev/null 2>&1 || true
+    done
+    rm -rf "$WORK_PFX"
+}
+trap cleanup_prefixes EXIT
 
 run_wine() {
     local pfx="$1"; shift
@@ -164,7 +171,7 @@ tr -d '\r' < "$OUT_DIR/vk_hex.out"
 echo "--- [5/5] hex_realworld_repro (FEX oracle vs HEX v2) ---"
 WINEDEBUG=-all HODLL64=libarm64ecfex.dll FEX_TSOENABLED=0 \
     run_wine "$PFX_FEX" 'C:\qual\hex_realworld_repro.exe' all 2>/dev/null | tr -d '\r' >"$OUT_DIR/repro_fex.out"
-echo "REPRO_FEX_PASS=$(grep -c 'PASS$' "$OUT_DIR/repro_fex.out")/9"
+echo "REPRO_FEX_PASS=$(grep -c 'PASS$' "$OUT_DIR/repro_fex.out" || true)/9"
 for mode in vex-alias pmaddubsw psignw-xmm14 mmx-ssse3; do
     rc=0
     WINEDEBUG=-all HODLL64=hex.dll HEX_ENGINE=v2 HEX_PROFILE=0 HEX_CACHE=0 \

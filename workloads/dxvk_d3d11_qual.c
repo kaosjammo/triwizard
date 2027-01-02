@@ -44,8 +44,8 @@ static double percentile(double *sorted, int n, double p) {
 
 static const char *HLSL_VS =
     "cbuffer FrameCB : register(b0) {\n"
-    "  float4x4 mvp;\n"
-    "  float4x4 model;\n"
+    "  row_major float4x4 mvp;\n"
+    "  row_major float4x4 model;\n"
     "  float4 tint;\n"
     "  float4 params;\n"
     "};\n"
@@ -199,9 +199,14 @@ static int run_smc_virtualprotect_phase(LARGE_INTEGER freq, int cycles) {
         return 1;
     }
 
-    double *lat_us = (double *)malloc(sizeof(double) * (size_t)cycles);
+    double *lat_us = (double *)calloc((size_t)cycles, sizeof(double));
+    if (!lat_us) {
+        VirtualFree(page, 0, MEM_RELEASE);
+        return 1;
+    }
     uint64_t crc = 0x51a7c0de12345678ULL;
     int mismatches = 0;
+    int completed = 0;
 
     for (int c = 0; c < cycles; c++) {
         uint32_t k = 0x13579bdfU ^ (uint32_t)(c * 0x01010101U);
@@ -255,23 +260,25 @@ static int run_smc_virtualprotect_phase(LARGE_INTEGER freq, int cycles) {
             acc = got;
         }
         QueryPerformanceCounter(&t1);
-        lat_us[c] = (double)(t1.QuadPart - t0.QuadPart) * 1e6 / (double)freq.QuadPart;
+        lat_us[completed++] = (double)(t1.QuadPart - t0.QuadPart) * 1e6 / (double)freq.QuadPart;
         crc = mix64(crc ^ acc);
     }
 
-    qsort(lat_us, (size_t)cycles, sizeof(double), cmp_double);
+    if (completed > 0) {
+        qsort(lat_us, (size_t)completed, sizeof(double), cmp_double);
+    }
     printf("DXVK_SMC status=%s cycles=%d mismatches=%d p50_us=%.2f p95_us=%.2f p99_us=%.2f max_us=%.2f crc=%016llx\n",
-           mismatches == 0 ? "PASS" : "FAIL",
-           cycles, mismatches,
-           percentile(lat_us, cycles, 50.0),
-           percentile(lat_us, cycles, 95.0),
-           percentile(lat_us, cycles, 99.0),
-           lat_us[cycles - 1],
+           (mismatches == 0 && completed == cycles) ? "PASS" : "FAIL",
+           completed, mismatches,
+           percentile(lat_us, completed, 50.0),
+           percentile(lat_us, completed, 95.0),
+           percentile(lat_us, completed, 99.0),
+           completed > 0 ? lat_us[completed - 1] : 0.0,
            (unsigned long long)crc);
 
     free(lat_us);
     VirtualFree(page, 0, MEM_RELEASE);
-    return mismatches != 0;
+    return (mismatches != 0 || completed != cycles);
 }
 
 static ID3DBlob *compile_hlsl(PFN_D3DCompile pCompile, const char *src, const char *target,
@@ -368,6 +375,7 @@ int main(int argc, char **argv) {
 
     printf("DXVK_HLSL status=%s compiled=%d/5 cold_ms=%.3f warm_ms=%.3f crc=%016llx\n",
            hlsl_ok == 5 ? "PASS" : "FAIL", hlsl_ok, cold_ms, warm_ms, (unsigned long long)hlsl_crc);
+    int hlsl_rc = (hlsl_ok != 5);
 
     // Phase 2: VirtualProtect / SMC dynamic codegen stress
     int smc_rc = run_smc_virtualprotect_phase(freq, smc_cycles);
@@ -379,7 +387,7 @@ int main(int argc, char **argv) {
     if (!hD3d11) {
         printf("DXVK_DEVICE status=MISSING_D3D11\n");
         fflush(stdout);
-        return smc_rc ? 3 : 0;
+        return (hlsl_rc || smc_rc) ? 3 : 0;
     }
 
     PFN_D3D11CreateDevice pCreateDev = (PFN_D3D11CreateDevice)GetProcAddress(hD3d11, "D3D11CreateDevice");
@@ -411,7 +419,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 2; i++) if (vs_blobs[i]) ID3D10Blob_Release(vs_blobs[i]);
         for (int i = 0; i < 3; i++) if (ps_blobs[i]) ID3D10Blob_Release(ps_blobs[i]);
         fflush(stdout);
-        return smc_rc ? 3 : 0;
+        return (hlsl_rc || smc_rc) ? 3 : 0;
     }
 
     // Query adapter metadata via DXGI COM vtables across ARM64EC
@@ -516,12 +524,17 @@ int main(int argc, char **argv) {
 
     ID3D11VertexShader *vs_objs[2] = {NULL, NULL};
     ID3D11PixelShader *ps_objs[4] = {NULL, NULL, NULL, NULL};
+    if (hlsl_rc) {
+        hr = E_FAIL;
+    }
     for (int i = 0; i < 2 && SUCCEEDED(hr); i++) {
+        if (!vs_blobs[i]) { hr = E_FAIL; break; }
         hr = ID3D11Device_CreateVertexShader(
             dev, ID3D10Blob_GetBufferPointer(vs_blobs[i]),
             ID3D10Blob_GetBufferSize(vs_blobs[i]), NULL, &vs_objs[i]);
     }
     for (int i = 0; i < 3 && SUCCEEDED(hr); i++) {
+        if (!ps_blobs[i]) { hr = E_FAIL; break; }
         hr = ID3D11Device_CreatePixelShader(
             dev, ID3D10Blob_GetBufferPointer(ps_blobs[i]),
             ID3D10Blob_GetBufferSize(ps_blobs[i]), NULL, &ps_objs[i]);
@@ -675,5 +688,5 @@ int main(int argc, char **argv) {
     ID3D11DeviceContext_Release(ctx);
     ID3D11Device_Release(dev);
     fflush(stdout);
-    return smc_rc ? 3 : 0;
+    return (hlsl_rc || smc_rc) ? 3 : 0;
 }

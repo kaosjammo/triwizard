@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HEX_ROOT="${HEX_ROOT:-$ROOT/../hex}"
 MINGW_BIN="${MINGW_BIN:-$HEX_ROOT/.toolchain/llvm-mingw/bin}"
-OUT_DIR="${1:-$ROOT/.cache/realworld-3d}"
+OUT_DIR="${1:-$ROOT/.cache/realworld/bin3d}"
 
 X64_CC="$MINGW_BIN/x86_64-w64-mingw32-clang"
 ARM64_CC="$MINGW_BIN/aarch64-w64-mingw32-clang"

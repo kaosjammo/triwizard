@@ -10,6 +10,8 @@ DL_DIR="$OUT_DIR/downloads"
 FIX_DIR="$OUT_DIR/fixtures"
 
 mkdir -p "$DL_DIR" "$FIX_DIR" "$OUT_DIR/7z-x64" "$OUT_DIR/7z-arm64" "$OUT_DIR/ffmpeg" "$OUT_DIR/dxvk"
+ACTIVE_PART=""
+trap 'rm -f "${ACTIVE_PART:-}"' EXIT
 
 fetch_verified() {
     local key="$1"
@@ -25,7 +27,7 @@ PY
         echo "Downloading $key ($(basename "$url")) ..."
         local part
         part=$(mktemp "$DL_DIR/.part.XXXXXX")
-        trap 'rm -f "$part"' RETURN
+        ACTIVE_PART="$part"
         curl -fsSL --retry 4 --connect-timeout 15 --max-time 240 -o "$part" "$url"
         printf '%s  %s\n' "$expected" "$part" | sha256sum -c - >/dev/null
         local actual_size
@@ -35,6 +37,7 @@ PY
             exit 1
         fi
         mv -f "$part" "$dest"
+        ACTIVE_PART=""
     else
         echo "Verified cached $key: $expected"
     fi
