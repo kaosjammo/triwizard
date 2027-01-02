@@ -26,7 +26,23 @@ All structured OpenTTD benchmark runs are committed as raw JSONL alongside self-
 
 ### Pixel 7 Pro (`pixel-7-pro`, Tensor G2 / GS201, Android 17)
 
-#### Unified HEX v2 `v0.3.0` release (`pixel7pro-forensics-v030`, HEX `eb9aaf4`, exact 2-counter PMU + `HEX_JIT_MAP` guest-RVA attribution + smaps + ThermalHAL + `time_in_state`)
+#### Unified HEX v2 `v0.5.0` release (`pixel7pro-forensics-v050`, HEX `c189e19`, Waves 2–10 + Adaptive x87 + per-mapping `smaps`)
+
+- **Raw log & dashboard**: [`results/pixel7pro-forensics-v050.jsonl`](results/pixel7pro-forensics-v050.jsonl) · [`reports/pixel7pro-forensics-v050.html`](reports/pixel7pro-forensics-v050.html)
+- **Setup**: Unified HEX `v0.5.0` (`c189e19`, `hex.dll` SHA-256 `586060577c43`, `CODEGEN_REV = 90` — Wave 10 native `FEAT_LSE` atomics, `RoSwitchTable`, `rsp_pub_escaped`, non-faulting NOPs, loop-invariant `EA` reuse, exact XMM lane liveness, spilled-XMM `v14` cache, all-256 `SHUFPS`/BFS `PSHUFD`, 4-cycle `MOVMSKPS+TEST+JE`, indexed NEON `FMUL`, coalesced 1 MiB `LargeArenaPool`, `16..=4096 B` slabs, alt-entry `PageNode` elimination, 64B `PicEntry`, and non-blocking `grimoire_v2` trim on top of `v0.4.0`), 3 shuffled warm iterations, OpenTTD 16.0 `busy-network.sav`, 100,000 − 20 = 99,980 paired ticks, `android-direct`, **0 forensics errors across all 6 engines**, dedicated unmultiplexed 2-counter PMU baseline (`EXACT`, `multiplexed=false`), per-process/per-mapping `smaps`, and all 18/18 saves matching canonical SHA-256 `2195e19eb756b5693f5fabec7e5c719d42e50daff0e7e9342cfd2f03aab02a7e`.
+
+| Engine | Binary SHA-256 (prefix) | Median 100k Wall | Median Paired Δ | Median ticks/s | vs FEX (TSO=1) | vs Native | Cycles (100k−20t)* | Insns (100k−20t)* | IPC* | 9-PID PSS (`openttd` PSS) | `openttd` `anon_rw` VMAs | Peak BIG °C | Policy GHz·s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Native ARM64 | `65a9ca9aeb01` (exe) | 4.663 s | 2.460 s | 40,636 | 190.9% | 100.0% | 7.20B | 15.00B | 2.08 | 161.9 MiB (68.0 MiB) | 28 | 72 °C | 30.28 |
+| **HEX v2 (TSO=1, `v0.5.0`)** | `586060577c43` | **6.748 s** | **4.044 s** | **24,722** | **116.2%** | **60.8%** | **11.32B** | **27.94B** | **2.47** | **180.2 MiB (86.1 MiB)** | **40** | **75 °C** | **39.69** |
+| FEX (TSO=0) | `c374dbee9a58` | 7.304 s | 4.406 s | 22,691 | 106.6% | 55.8% | 13.23B | 32.10B | 2.43 | 189.3 MiB (95.3 MiB) | 205 | 78 °C | 42.68 |
+| FEX (TSO=1) | `c374dbee9a58` | 7.752 s | 4.698 s | 21,281 | 100.0% | 52.4% | 14.25B | 35.82B | 2.51 | 189.5 MiB (95.5 MiB) | 213 | 76 °C | 44.49 |
+| Box64EC | `16efb02c7c16` | 8.256 s | 5.594 s | 17,874 | 84.0% | 44.0% | 15.43B | 36.16B | 2.34 | 273.4 MiB (179.3 MiB) | 51 | 77 °C | 47.12 |
+| HEX Stage 3A (`v0.5.0`) | `586060577c43` | 68.108 s | 61.835 s | 1,617 | 7.6% | 4.0% | 175.91B | 325.39B | 1.85 | 198.3 MiB (104.4 MiB) | 37 | 82 °C | 337.92 |
+
+*\*Dedicated un-multiplexed 2-counter `simpleperf stat` batch 0 (`cpu-cycles:u,instructions:u`, `EXACT` coverage across all 6 engines), paired 100,000 − 20 tick delta. Wave 10 PSS compaction cut `openttd.exe` `anon_rw_private` VMAs from `320` (`v0.4.0`) to **`40`** (`−87.5%`; total `openttd.exe` VMAs `867 → 305`, vs FEX-TSO1 `658`), `rwx_jit_slabs` PSS from `7,328 KiB` (`v0.3.0`) to `6,900 KiB` (1 VMA), retired instructions `29.87B → 27.94B` (`1.863×` Native, `−22.0%` vs FEX-TSO1), retired cycles `12.21B → 11.32B` (`1.571×` Native, `−20.5%` vs FEX-TSO1), and policy energy `41.38 → 39.69 GHz·s` (`−10.8%` vs FEX-TSO1, `−15.8%` vs Box64EC).*
+
+#### Prior unified HEX v2 `v0.3.0` release (`pixel7pro-forensics-v030`, HEX `eb9aaf4`)
 
 - **Raw log & dashboard**: [`results/pixel7pro-forensics-v030.jsonl`](results/pixel7pro-forensics-v030.jsonl) · [`reports/pixel7pro-forensics-v030.html`](reports/pixel7pro-forensics-v030.html)
 - **Setup**: Unified HEX `v0.3.0` (`eb9aaf4`, `hex.dll` SHA-256 `0af35de2d512` — Waves 2–7 including AVX2/XSAVE/F16C/ADX, Wave 3 PSS compaction, `STP` pairing, `PrivateFrameLoop`/`PrivateFrameGprLoop`, `ByteZeroScanLoop`, `PrivStackBitSetFold`, unified `CheckedStripMineLoop`, 1–3 target `HEX_INDIRECT_PIC`, and opt-in `HEX_JIT_MAP`), 3 shuffled warm iterations, OpenTTD 16.0 `busy-network.sav`, 100,000 − 20 = 99,980 paired ticks, `android-direct`, **0 forensics errors across all 6 engines**, dedicated unmultiplexed 2-counter PMU baseline (`EXACT`), timed-path `HEX_JIT_MAP` guest-RVA cycle attribution, and all 18/18 saves matching canonical SHA-256 `2195e19eb756b5693f5fabec7e5c719d42e50daff0e7e9342cfd2f03aab02a7e`.

@@ -6,11 +6,59 @@ Reproduced on a physical **Pixel 7 Pro** (`pixel-7-pro`, Tensor G2 / GS201, Andr
 
 | Branch | Commit | `hex.dll` SHA-256 |
 |---|---|---|
-| **Unified `main` (`feat/hex-unified-v2`)** | **`66aaad2` / `4cbeadc`** | `1a5fca41ad5e...` (5-round sustained) · `1b51d5110b2c...` (review-hardened final sanity & 100k forensics) |
+| **Unified `main` (`v0.5.0`, Wave 10)** | **`c189e19`** | `586060577c43b5d3eed9764ca9c7669ab8064483ace16ff57f9717d6acb92a77` (5-round sustained & 100k forensics) |
+| Unified `main` (`v0.4.0`, Waves 2–9 + Adaptive x87) | `952be90` / `c5a34b6` | `4ce68495f6f9...` (5-round sustained baseline) |
+| Unified `main` (`v0.2.0`, `feat/hex-unified-v2`) | `66aaad2` / `4cbeadc` | `1a5fca41ad5e...` (5-round sustained) · `1b51d5110b2c...` (100k forensics) |
 | `feat/hex-compat-perf` (preserved experimental) | `8eee655` | `b362e79d19d0cc476cbf50cd3fe56567c0e16ccab4711f05c1e3a1505cb346e0` |
 | `feat/hex-rune-v2-perf` (preserved experimental) | `4fc67be` | `eb33696408ecd7b4895a7195ccc01753d4b15dd13a492515e5bfe77815dfe9b8` |
 
-## 0. Unified HEX v2 — 5-Round Sustained Thermal, Energy & 17-Kernel Suite (`scripts/run-sustained-thermal.sh`)
+## 0. Unified HEX v2 `v0.5.0` (Wave 10) — 5-Round Sustained Thermal, Energy & 17-Kernel Suite (`scripts/run-sustained-thermal.sh`)
+
+Captured on physical `pixel-7-pro` (`ROUNDS=5 COOLDOWN_S=20`) comparing Native ARM64, **HEX v2 `v0.5.0` (`HEX_CRT_INTRINSICS=1`)**, **HEX v2 `v0.5.0` opt-out (`HEX_CRT_INTRINSICS=0`)**, prior **HEX v2 `v0.4.0`**, FEX (TSO=1), and Box64EC. All 17/17 x86-64 kernels matched FEX-TSO1's deterministic 64-bit CRC bit-for-bit across all 5 rounds.
+
+| Workload | Native (ms) | HEX `v0.4.0` (ms) | **HEX `v0.5.0`** (ms) | HEX `v0.5.0` noCRT (ms) | FEX TSO=1 (ms) | Box64EC (ms) | `v0.5/v0.4` | HEX % Native | HEX vs FEX-1 | HEX vs Box64 | CRC |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `app_lz4_compress` | 39.52 | 44.45 | 53.16* | 50.22 | 78.36 | 90.35 | 0.84× | 74.3% | **1.47×** | **1.70×** | EXACT |
+| `app_json_sql_btree` | 14.06 | 17.14 | 19.52* | **16.66** | 16.95 | 18.54 | 0.88× | 72.0% | 0.87× | 0.95× | EXACT |
+| `app_chacha20` | 25.26 | 30.12 | 31.39 | **28.59** | 31.64 | 27.00 | 0.96× | 80.5% | **1.01×** | 0.86× | EXACT |
+| `app_aes128_hw` | 13.73 | 14.28 | **14.79** | 14.78 | 24.06 | 32.31 | 0.97× | **92.8%** | **1.63×** | **2.18×** | EXACT (`aes_hw=1`) |
+| `app_3d_rasterizer` | 30.68 | 64.15 | **53.50** | 67.97 | 79.80 | 156.78 | **1.20×** | 57.3% | **1.49×** | **2.93×** | EXACT |
+| `fp32_scalar_nbody` | 53.03 | 71.57 | 81.51* | 86.51 | 107.61 | 77.86 | 0.88× | 65.1% | **1.32×** | 0.96× | EXACT |
+| `fp64_scalar_matmul` | 2.59 | 2.81 | **2.91** | 2.87 | 5.73 | 5.97 | 0.97× | **89.1%** | **1.97×** | **2.05×** | EXACT |
+| `fp32_simd_raytrace` | 1.75 | 3.25 | **3.03** | 3.35 | 4.07 | 5.56 | **1.07×** | 57.7% | **1.34×** | **1.83×** | EXACT |
+| `int_simd_image` | 398.01 | 485.22 | 487.41 | 489.66 | 473.85 | 492.73 | 1.00× | 81.7% | 0.97× | **1.01×** | EXACT |
+| `mem_stream_unaligned` | 4.55 | 6.03 | 6.37 | 6.37 | 24.66 | 5.59 | 0.95× | 71.4% | **3.87×** | 0.88× | EXACT |
+| `mem_ptr_chase` | 285.75 | 295.77 | **285.71** | 287.58 | 295.00 | 296.06 | **1.04×** | **100.0%** | **1.03×** | **1.04×** | EXACT |
+| `branch_vtable_vm` | 35.63 | 53.99 | **51.51** | 53.57 | 53.59 | 73.13 | **1.05×** | 69.2% | **1.04×** | **1.42×** | EXACT |
+| `int_crypto_hash` | 9.87 | 12.39 | **12.09** | 12.11 | 14.40 | 15.17 | **1.03×** | 81.6% | **1.19×** | **1.25×** | EXACT |
+| `x87_legacy_fp` | 3.81 | 3.83 | **3.87** | 3.84 | 50.43 | 8.24 | 0.99× | **98.4%** | **13.03×** | **2.13×** | EXACT |
+| `mt_parallel_compute` | 16.09 | 17.83 | **14.58** | 16.41 | 30.44 | 27.11 | **1.22×** | **110.3%** | **2.09×** | **1.86×** | EXACT |
+| `mt_lock_contention` | 58.96 | 106.62 | **67.22** | **64.10** | 62.81 | 91.87 | **1.59×** | **87.7%** | 0.93× | **1.37×** | EXACT |
+| `jit_footprint` | 3.05 | 26.09 | **16.74** | **13.77** | 33.17 | 27.25 | **1.56×** | 18.2% | **1.98×** | **1.63×** | EXACT |
+| **Geomean (17 kernels)** | **100.0%** | **69.14% Nat** | **72.65% Nat** | **74.57% Nat** | **45.70% Nat** | **50.65% Nat** | **1.051×** | **72.65%** | **1.590×** | **1.434×** | **17/17 EXACT** |
+
+*\*Tensor G2 BIG/MID EAS scheduling variance across rounds: on `hex-v2`, `app_lz4_compress` reached `42.27 ms` on Round 5 (BIG core, faster than `v0.4.0`'s `44.45 ms`), `app_json_sql_btree` reached `17.22 ms` on Round 5 (`16.66 ms` median on `hex-v2-nocrt`), and `fp32_scalar_nbody` reached `66.36 ms` on Round 2 (BIG core, faster than `v0.4.0`'s `71.57 ms`). On `mt_lock_contention`, BIG-core rounds reached `50.13 ms` and `53.10 ms` (faster than Native `58.96 ms`).*
+
+### Sustained Thermal & Policy-Residency Energy Proxy (`v0.5.0`, 5 Rounds, 20 s Cooldown)
+
+| Engine | Total Wall | R1 Sum | R5 Sum | R1 → R5 Drift | Peak BIG °C | Peak Skin °C (Δ) | Thermal Status | Total Policy GHz·s | BIG Mean MHz |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Native ARM64 | 9.54 s | 965 ms | 1,035 ms | +7.2% | 41.0 °C | 30.11 °C (+0.47) | 0 | 35.03 | 1,782 |
+| **HEX v2 `v0.5.0` (`CRT=1`)** | 10.85 s | 1,198 ms | **1,156 ms** | **−3.5%** | **41.0 °C** | **29.28 °C (+0.03)** | **0** | **40.36** | 1,856 |
+| HEX v2 `v0.5.0` (`CRT=0`) | 10.20 s | 1,258 ms | 1,196 ms | −4.9% | 44.0 °C | 29.69 °C (+0.06) | 0 | 40.99 | 2,031 |
+| FEX (TSO=1) | 11.84 s | 1,428 ms | 1,446 ms | +1.3% | 44.0 °C | 29.75 °C (−0.02) | 0 | 45.97 | 1,964 |
+| Box64EC | 11.88 s | 1,428 ms | 1,468 ms | +2.8% | 43.0 °C | 30.10 °C (+0.17) | 0 | 46.89 | 2,008 |
+
+### Companion DroidDeck-HEX Shared Sealed-`memfd` PSS Validation (`pixel-7-pro`, Android 17 / Linux `6.1.157`)
+
+Tested `DroidDeck-HEX` `feat/noexec-shared-memfd` (`6ee3a9fd1`, abstract socket `@dd-noexec-p7p`, raw `SYS_getsockopt(SO_PEERCRED)` + `SYS_geteuid` peer auth, `SYS_memfd_create` + `F_ADD_SEALS` + `SCM_RIGHTS`) directly on physical `pixel-7-pro` with 8 concurrent ARM64 processes mapping a 4 MiB executable image (plus COW isolation verification):
+
+| Mode (8 procs × 4 MiB image) | Total PSS | `Shared_Clean` | `Shared_Dirty` | `Private_Dirty` | COW Isolation |
+|---|---:|---:|---:|---:|---|
+| Uncached per-process `memfd` | 34,288 KiB | 10,144 KiB | 4,608 KiB | 33,792 KiB | PASS (`cow=1`) |
+| **Shared sealed `memfd` (`@dd-noexec-p7p`)** | **5,808 KiB (−83.1%, 5.90×)** | 10,456 KiB | **37,308 KiB** | **1,216 KiB (−96.4%, 27.8×)** | **PASS (`cow=1`)** |
+
+## 0b. Historical Unified HEX v2 `v0.2.0` — 5-Round Sustained Thermal, Energy & 17-Kernel Suite (`scripts/run-sustained-thermal.sh`)
 
 Captured on physical `pixel-7-pro` across 5 continuous rounds per engine (15 s cooldown between engines) comparing Native ARM64, **HEX v2 (`HEX_CRT_INTRINSICS=1`)**, **HEX v2 opt-out (`HEX_CRT_INTRINSICS=0`)**, FEX (TSO=1), and Box64EC. All 17/17 kernels matched FEX-TSO1's deterministic 64-bit CRC bit-for-bit, and all 4 compatibility/ISA/3D probes (`compat_api_probe`, `gfx3d_api_probe` 10/10 HLSL, `isa_sse42_bmi2` `23.84 ms`, `isa_avx2_fma3` `5.88 ms`) passed.
 
