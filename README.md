@@ -113,6 +113,16 @@ Beyond OpenTTD, TRIWIZARD includes five standalone C workload and compatibility 
 
 Full reproduced Pixel 7 Pro numbers comparing Native ARM64, both experimental HEX branches, FEX (TSO=1/0), and Box64EC are recorded in [`docs/cross-workload-results.md`](docs/cross-workload-results.md).
 
+#### Real-world Win64 application & DXVK/Vulkan qualification (`HEX v0.5.1`, `TRIWIZARD v0.4.1`)
+
+TRIWIZARD `v0.4.1` adds pinned real-world Win64 qualification ([`scripts/run-realworld-android.sh`](scripts/run-realworld-android.sh), [`docs/realworld-qualification.md`](docs/realworld-qualification.md)) covering **7-Zip 24.09**, **FFmpeg 9.1** (H.264/HEVC/VP9 decode across default CPUID & `-cpuflags avx2`, plus `libx264` encode), **DXVK 3.2.1 (`d3d11.dll`/`dxgi.dll`) + `dxvk_d3d11_qual`**, **`vulkan_win64_qual`**, and **`hex_realworld_repro`** (9 cases). On physical Pixel 7 Pro (`HEX v0.5.1` `5a70725`, `hex.dll` `c8f7086737df`):
+
+- **`hex_realworld_repro.exe all`**: **9/9 PASS** (up from 0/9 on `v0.4.0`).
+- **FFmpeg 9.1**: **3/3 24/24 EXACT** on default CPUID (`7.47 / 7.49 / 7.32 s`, up from 0/3 `rc=29`), **3/3 24/24 EXACT** on `-cpuflags avx2` (`7.21 / 7.21 / 7.28 s`, resolving `v0.4.0` HEVC/VP9 silent corruption), and **`libx264` encode PASS** (`HEX_V2_TRACE=1` default, `7.86 s`, `45,315 B`, bit-identical MP4 SHA-256 `c53f8dd40403...` matching FEX `7.93 s` and Box64EC `7.90 s`).
+- **7-Zip 24.09 (`-md18`)**: **ST 5,656 MIPS** (75.0% Native `7,538`, ahead of FEX `5,501` and Box64EC `5,377`), **MT 13,224 MIPS** (65.6% Native `20,152`), bit-identical normalized `.7z` (`fecfd13fa4a6...`) across all 4 engines.
+- **DXVK 3.2.1 + `dxvk_d3d11_qual` (`HEX_V2_INLINE_IBC=1`)**: **PASS (`rc=0`)** — HLSL 5/5 (`14.70 ms` cold / `1.68 ms` warm), 64-cycle `VirtualProtect` SMC (`p50=16.20 us`, `p99=155.71 us`, faster than FEX `76.70/170.63 us` and Box64EC `26.60/1346.37 us`), DXVK init `35.87 ms` (`NO_GPU_ICD`; live Mali-G710 Vulkan ICD bridge tracked separately).
+- **17-kernel 5-round sustained check (`v0.5.1`)**: **17/17 bit-exact x86-64 CRCs**, **`74.36%` Native geomean** (`39.46 GHz·s`, `Thermal Status = 0`), confirming zero regression vs `v0.5.0` (`72.65%` / `40.36 GHz·s`).
+
 ### Galaxy Z Fold 6 (`galaxy-z-fold6`, SM-F956B / Snapdragon 8 Gen 3 SM8650, Android 17)
 
 - **Pre-optimisation 10-lane bottleneck run (`fold6-live1`)**: [`results/fold6-live1.jsonl`](results/fold6-live1.jsonl) · [`reports/fold6-live1.html`](reports/fold6-live1.html)
@@ -176,7 +186,7 @@ See [`docs/android-lab.md`](docs/android-lab.md) for detailed Android lab operat
 cargo test --locked
 ```
 
-The test suite (46 tests) verifies schema invariants, device-serial anonymisation, OpenTTD save parsing and canonicalisation, PMU/smaps/ThermalHAL/`time_in_state` parsers, report rendering, and historical archive integrity. See [`COORDINATION.md`](COORDINATION.md) for the autonomous HEX ↔ TRIWIZARD ↔ ALCHEMY verification workflow.
+The test suite (60 tests) verifies schema invariants, device-serial anonymisation, OpenTTD save parsing and canonicalisation, PMU/smaps/ThermalHAL/`time_in_state` parsers, report rendering, and historical archive integrity. See [`COORDINATION.md`](COORDINATION.md) for the autonomous HEX ↔ TRIWIZARD ↔ ALCHEMY verification workflow.
 
 ## AI-assisted development
 
