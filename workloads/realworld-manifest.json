@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "description": "SHA-256-pinned open-source 64-bit Windows real-world CPU and 3D/DXVK qualification workloads for HEX and DroidDeck-HEX.",
+  "artifacts": {
+    "7zip_2409_x64": {
+      "name": "7-Zip 24.09 Win64 (x86-64)",
+      "version": "24.09",
+      "arch": "x86_64",
+      "license": "LGPL-2.1-or-later / BSD-3-Clause",
+      "url": "https://github.com/ip7z/7zip/releases/download/24.09/7z2409-x64.exe",
+      "sha256": "bdd1a33de78618d16ee4ce148b849932c05d0015491c34887846d431d29f308e",
+      "size_bytes": 1637343,
+      "extract_format": "bsdtar",
+      "entries": ["7z.exe", "7z.dll"]
+    },
+    "7zip_2409_arm64": {
+      "name": "7-Zip 24.09 Win64 (ARM64 Native Reference)",
+      "version": "24.09",
+      "arch": "aarch64",
+      "license": "LGPL-2.1-or-later / BSD-3-Clause",
+      "url": "https://github.com/ip7z/7zip/releases/download/24.09/7z2409-arm64.exe",
+      "sha256": "bc7b3a18f218f4916e1c4996751468f96e46eb7e97e91e8c1553d74793037f1a",
+      "size_bytes": 1580077,
+      "extract_format": "bsdtar",
+      "entries": ["7z.exe", "7z.dll"]
+    },
+    "ffmpeg_9_1_win64": {
+      "name": "FFmpeg 9.1 Essentials Win64 (x86-64)",
+      "version": "9.1",
+      "arch": "x86_64",
+      "license": "GPL-3.0-or-later",
+      "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z",
+      "sha256": "835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c",
+      "size_bytes": 36671021,
+      "extract_format": "bsdtar",
+      "entries": ["ffmpeg-9.1-essentials_build/bin/ffmpeg.exe"]
+    },
+    "dxvk_3_2_1": {
+      "name": "DXVK 3.2.1 Win64 (x86-64 D3D11/DXGI over Vulkan)",
+      "version": "3.2.1",
+      "arch": "x86_64",
+      "license": "Zlib",
+      "url": "https://github.com/doitsujin/dxvk/releases/download/v3.2.1/dxvk-3.2.1.tar.gz",
+      "sha256": "18798917339c189a6b310f7f72a52fb85bbffc3b2c947b7934b5d271e522405c",
+      "size_bytes": 18671440,
+      "extract_format": "tar.gz",
+      "entries": ["dxvk-3.2.1/x64/d3d11.dll", "dxvk-3.2.1/x64/dxgi.dll"]
+    }
+  },
+  "built_workloads": [
+    {
+      "id": "dxvk_d3d11_qual",
+      "source": "workloads/dxvk_d3d11_qual.c",
+      "binaries": ["dxvk_d3d11_qual.exe", "dxvk_d3d11_qual-arm64.exe"],
+      "description": "Direct3D 11 + d3dcompiler_47 HLSL 5.0 + VirtualProtect SMC + DXVK 3D offscreen render-to-texture pacing benchmark"
+    },
+    {
+      "id": "vulkan_win64_qual",
+      "source": "workloads/vulkan_win64_qual.c",
+      "binaries": ["vulkan_win64_qual.exe", "vulkan_win64_qual-arm64.exe"],
+      "description": "Direct Vulkan 1.0/1.1 Win64 compute pipeline + ARM64EC thunk crossing benchmark with spirv-val verified SPIR-V"
+    },
+    {
+      "id": "hex_realworld_repro",
+      "source": "workloads/hex_realworld_repro.c",
+      "binaries": ["hex_realworld_repro.exe"],
+      "description": "Minimal deterministic Win64 x86-64 regression suite for HEX v0.4.0 VEX xmm13 clobber and missing SSSE3/MMX opcodes"
+    }
+  ]
+}
